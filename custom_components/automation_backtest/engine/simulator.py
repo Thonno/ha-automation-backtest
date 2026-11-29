@@ -298,15 +298,15 @@ def _replay(configs, history, start, end, tz, downtime, sun, events, shared: boo
                 group.loops.append(looped[key])
             return
         run_idx = len(unit.result.runs) - 1
+        mark = len(timeline.log)
         steps, note = unit.sim.simulate(unit.idx * 1_000_000 + run_idx, run.time, run.variables)
         run.actions, run.action_note = steps, note
-        for step in steps:
-            for eid in step.effects:
-                if simulated_changes >= MAX_SIMULATED_CHANGES:
-                    group.truncated = True
-                    return
-                simulated_changes += 1
-                push(step.time, _PRIO_CHANGE, ("sim", eid, run_chain + (unit.idx,)))
+        for when_w, eid, snap in timeline.log[mark:]:
+            if simulated_changes >= MAX_SIMULATED_CHANGES:
+                group.truncated = True
+                return
+            simulated_changes += 1
+            push(when_w, _PRIO_CHANGE, ("sim", eid, run_chain + (unit.idx,), snap))
 
     def handle(unit: _Unit, trig: BaseTrigger, output: TriggerOutput) -> None:
         for timer in output.timers:
@@ -381,11 +381,11 @@ def _replay(configs, history, start, end, tz, downtime, sun, events, shared: boo
             if kind == "change":
                 change = payload[1]
                 if timeline is not None and change.entity_id in timeline:
-                    # the merged timeline decides (a simulated command may be newer)
-                    change = _timeline_change(states, timeline, change.entity_id, when)
+                    # what the automations wrote may differ: compare with the simulated state
+                    change = _apply_write(states, change.entity_id, change.new, when)
             else:
-                change = _timeline_change(states, timeline, payload[1], when)
-                chain = payload[2]
+                _, eid, chain, snap = payload
+                change = _apply_write(states, eid, snap, when) if timeline.holds(eid, snap) else None
             if change is None:
                 continue
             cur_entity = change.entity_id
@@ -421,9 +421,10 @@ def _replay(configs, history, start, end, tz, downtime, sun, events, shared: boo
     return group
 
 
-def _timeline_change(states: SimulatedStates, timeline, entity_id: str, when: datetime) -> StateChange | None:
-    """The change the merged timeline makes at `when`, or None if nothing changes."""
-    new = timeline.at(entity_id, when)
+def _apply_write(states: SimulatedStates, entity_id: str, new: StateSnapshot | None, when: datetime) -> StateChange | None:
+    """The change one write makes to the simulated state machine, or None if nothing changes."""
+    if new is None:
+        return None
     old = states.get(entity_id)
     if old is not None and old.state == new.state and old.attributes == new.attributes:
         return None

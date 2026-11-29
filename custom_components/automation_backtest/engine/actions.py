@@ -134,6 +134,7 @@ class _Timeline:
         merged=True (what-if): the recorded changes after start are kept too, so the
         timeline is the whole simulated world for these entities (last write wins)."""
         self.start = start
+        self.log: list[tuple[datetime, str, StateSnapshot]] = []  # every simulated write, in order
         self._times: dict[str, list[datetime]] = {}
         self._snaps: dict[str, list[StateSnapshot]] = {}
         self._owner: dict[str, list[int]] = {}
@@ -166,6 +167,11 @@ class _Timeline:
         self._times[entity_id].insert(idx, when)
         self._snaps[entity_id].insert(idx, new)
         self._owner[entity_id].insert(idx, run_id)
+        self.log.append((when, entity_id, new))
+
+    def holds(self, entity_id: str, snap: StateSnapshot) -> bool:
+        """Is this write still there (not cancelled by mode: restart)?"""
+        return any(s is snap for s in self._snaps.get(entity_id, ()))
 
     def cancel_after(self, run_id: int, when: datetime) -> None:
         """mode: restart — drop what the previous run had not done yet."""

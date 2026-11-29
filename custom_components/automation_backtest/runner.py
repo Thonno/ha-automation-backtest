@@ -14,7 +14,8 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr, en
 from homeassistant.util import dt as dt_util
 
 from .const import ATTR_AUTOMATION, ATTR_CONFIG, ATTR_DAYS, ATTR_END, ATTR_START, MAX_DAYS
-from .engine import BacktestResult, GroupResult, HistoryStore, StateSnapshot, backtest, backtest_group, extract_entities, wanted_event_types
+from .engine import BacktestResult, HistoryStore, StateSnapshot, backtest, extract_entities, wanted_event_types
+from .engine.simulator import GroupResult, backtest_group
 from .engine.purpose import entity_filter, is_purpose
 from .restarts import async_get_downtime, async_get_effects, async_get_events
 from .engine.sun import EVENTS as SUN_EVENTS, days_between, table_provider

@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-11-29
+
+### Fixed
+- What-if: two commands on the same entity at the same instant (e.g. one automation turns a light off and another turns it back on right away) were merged into the last one, so the automations triggered by the first change didn't run and some feedback loops were not detected. Every simulated command is now applied in order.
+
+
 ## [2.0.0] - 2026-11-29
 
 ### Added
@@ -133,7 +139,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.2...v2.0.0
 [1.4.2]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.0...v1.4.1
