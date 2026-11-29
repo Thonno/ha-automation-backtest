@@ -114,3 +114,18 @@ def test_no_actions_no_simulation(make_history):
     result = backtest({"triggers": TRIGGER}, make_history(MOTION), START, END)
     assert result.controlled == [] and result.simulated == {}
     assert "actions" not in result.as_dict()["runs"][0]
+
+
+def test_script_and_scene_services_not_simulated(make_history):
+    config = {
+        "triggers": TRIGGER,
+        "actions": [
+            {"action": "script.heating_preset_night"},
+            {"action": "scene.turn_on", "target": {"entity_id": "scene.evening"}},
+            {"action": "light.turn_on", "target": {"entity_id": "light.hall"}},
+        ],
+    }
+    result = backtest(config, make_history(MOTION), START, END)
+    steps = result.runs[0].actions
+    assert [s.result for s in steps] == ["not_simulated", "not_simulated", "done"]
+    assert steps[0].detail == "scripts are not simulated"

@@ -85,3 +85,11 @@ def test_effects_in_step_dict(make_history):
     result = backtest(NIGHT, make_history(HISTORY), START, END)
     step = result.runs[0].actions[1].as_dict(UTC)
     assert step["effects"] == {"cover.blind": "closed"}
+
+
+def test_close_overrides_survive_the_cap(make_history, monkeypatch):
+    import engine.multi as multi
+    monkeypatch.setattr(multi, "MAX_ITEMS", 1)
+    out = run_all(make_history, [("open", OPEN), ("night", NIGHT), ("lights", LIGHTS)])
+    assert out["counts"]["overrides"] == 2
+    assert [o["close"] for o in out["overrides"]] == [False, True]

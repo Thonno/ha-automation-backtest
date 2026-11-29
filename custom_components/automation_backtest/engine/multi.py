@@ -173,14 +173,16 @@ def interactions(items: list[dict[str, Any]], tz) -> dict[str, Any]:
                 })
             prev = (when, i, state)
     overrides.sort(key=lambda o: o["time"])
+    close = [o for o in overrides if o["close"]]
+    # conflicts (close ones) are never cut by the cap of the ordinary hand-overs
+    shown = sorted(close[:MAX_ITEMS] + [o for o in overrides if not o["close"]][:MAX_ITEMS], key=lambda o: o["time"])
 
     return {
         "links": links,
         "shared": shared,
         "chains": chains[:MAX_ITEMS],
-        "overrides": overrides[:MAX_ITEMS],
-        "counts": {"chains": len(chains), "overrides": len(overrides),
-                   "close_overrides": sum(1 for o in overrides if o["close"])},
+        "overrides": shown,
+        "counts": {"chains": len(chains), "overrides": len(overrides), "close_overrides": len(close)},
     }
 
 

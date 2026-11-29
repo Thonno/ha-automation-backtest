@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-11-29
+
+### Changed
+- **Together** tab: *Overrides* is now **Conflicting commands** and by default lists only the real conflicts (a shared entity set to a different state by another automation within 5 minutes). Ordinary hand-overs hours apart (e.g. a Night preset followed by the morning Comfort preset) are behind *Show all hand-overs*. Conflicts are never cut by the 200-item limit.
+- A chain that starts within a second now reads "started right after" instead of "started 0 s after".
+
+### Fixed
+- Durations could read "10 h 60 min" instead of "11 h 0 min".
+- Calling a script (`script.my_script`, `script.turn_on`) or `scene.turn_on` was shown as done ("no entity state to change"): it is now *not simulated*, as the README says, since what the script does is not replayed.
+- Chart: the "· real" tag next to a controlled entity is shown only when its simulated lane is shown too (it was always there in the *Together* tab).
+
+
 ## [1.4.1] - 2026-11-29
 
 ### Fixed
@@ -109,7 +121,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.2...HEAD
+[1.4.2]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.0...v1.3.1

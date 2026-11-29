@@ -39,8 +39,13 @@ const STR = {
     sharedHead: "Controlled by more than one",
     chainsHead: "Chains in this period",
     chainTriggered: "started {d} after {a} set {e} → {s}",
+    chainTriggeredNow: "started right after {a} set {e} → {s}",
     chainBlocked: "blocked: {e} was last set to {s} by {a}",
-    overridesHead: "Overrides on shared entities",
+    overridesHead: "Conflicting commands",
+    overridesHint: "a shared entity set to a different state by another automation within 5 minutes",
+    noConflicts: "No conflicting commands.",
+    showAllOverrides: "Show all hand-overs ({n})",
+    hideFarOverrides: "Only conflicts",
     overrideTxt: "set {e} → {s}, {d} after {a} set {s0}",
     closeTag: "within 5 min",
     noChains: "No chains or overrides in this period.",
@@ -159,8 +164,13 @@ const STR = {
     sharedHead: "Comandate da più di una",
     chainsHead: "Catene nel periodo",
     chainTriggered: "partita {d} dopo che {a} ha messo {e} → {s}",
+    chainTriggeredNow: "partita subito dopo che {a} ha messo {e} → {s}",
     chainBlocked: "bloccata: {e} era stato messo a {s} da {a}",
-    overridesHead: "Comandi sovrapposti sulle entità condivise",
+    overridesHead: "Comandi in conflitto",
+    overridesHint: "un'entità condivisa messa in uno stato diverso da un'altra automazione entro 5 minuti",
+    noConflicts: "Nessun comando in conflitto.",
+    showAllOverrides: "Mostra tutti i passaggi ({n})",
+    hideFarOverrides: "Solo i conflitti",
     overrideTxt: "ha messo {e} → {s}, {d} dopo che {a} l'aveva messo a {s0}",
     closeTag: "entro 5 min",
     noChains: "Nessuna catena o sovrapposizione in questo periodo.",
@@ -363,6 +373,7 @@ class AutomationBacktestPanel extends HTMLElement {
       multiRes: null,
       mSel: null, // {a, idx}: selected run in the "Together" tab
       mFilter: null, // index of the automation shown in the list, null = all
+      showAllOv: false, // Together: list every hand-over, not only the conflicts
     };
     this._drag = null;
   }
@@ -898,7 +909,9 @@ ${this._chartBar()}
 
   _dur(sec) {
     const a = Math.abs(sec);
-    return a >= 3600 ? `${Math.floor(a / 3600)} h ${Math.round((a % 3600) / 60)} min` : a >= 60 ? `${Math.round(a / 60)} min` : `${a} s`;
+    if (a < 60) return `${Math.round(a)} s`;
+    const min = Math.round(a / 60);
+    return min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`;
   }
 
   _fill(text, map) {
@@ -986,15 +999,21 @@ ${this._chartBar()}
       ? `<h4>${esc(t.chainsHead)}</h4><ul class="mlist">${x.chains
           .map((c) => {
             const d = Math.round((Date.parse(c.time) - Date.parse(c.cause)) / 1000);
-            const txt = this._fill(c.kind === "blocked" ? t.chainBlocked : t.chainTriggered, {
+            const txt = this._fill(c.kind === "blocked" ? t.chainBlocked : d < 1 ? t.chainTriggeredNow : t.chainTriggered, {
               d: this._dur(d), a: this._mName(c.from), e: this._hass.states[c.entity]?.attributes?.friendly_name || c.entity, s: c.state,
             });
             return `<li><span class="dot ${c.status}">${ICON[c.status] || "?"}</span> ${when(c.time, c.run, c.to)} ${tag(c.to)} <span class="muted">${esc(txt)}</span></li>`;
           })
           .join("")}${more(x.chains.length, x.counts.chains)}</ul>`
       : "";
-    const overrides = x.overrides.length
-      ? `<h4>${esc(t.overridesHead)}</h4><ul class="mlist">${x.overrides
+    const allOv = this._s.showAllOv;
+    const ovItems = x.overrides.filter((o) => allOv || o.close);
+    const far = x.counts.overrides - x.counts.close_overrides;
+    const ovToggle = far > 0
+      ? `<button class="flat" data-alloverrides="1">${esc(allOv ? t.hideFarOverrides : this._fill(t.showAllOverrides, { n: x.counts.overrides }))}</button>`
+      : "";
+    const overrides = x.counts.overrides
+      ? `<h4>${esc(t.overridesHead)} <span class="muted hint">· ${esc(t.overridesHint)}</span></h4>${ovItems.length ? `<ul class="mlist">${ovItems
           .map((o) => {
             const ms = Date.parse(o.time);
             const txt = this._fill(t.overrideTxt, {
@@ -1003,7 +1022,7 @@ ${this._chartBar()}
             });
             return `<li><button class="flat centre" data-ms="${ms}">${esc(this._fmtFull(ms))}</button> ${tag(o.then)} <span class="muted">${esc(txt)}</span>${o.close ? ` <span class="badge warn">${esc(t.closeTag)}</span>` : ""}</li>`;
           })
-          .join("")}${more(x.overrides.length, x.counts.overrides)}</ul>`
+          .join("")}${more(ovItems.length, allOv ? x.counts.overrides : x.counts.close_overrides)}</ul>` : `<p class="muted">${esc(t.noConflicts)}</p>`}${ovToggle}`
       : "";
     const none = !chains && !overrides ? `<p class="muted">${esc(t.noChains)}</p>` : "";
     return `<div class="card inter"><h3>${esc(t.interactions)}</h3>
@@ -1192,12 +1211,12 @@ ${this._chartBar()}
           lanes.push(["sim", data.simulated[entityId].map((p) => ({ s: p.s, a: p.a, t: Date.parse(p.t) }))]);
         }
         for (const [kind, series] of lanes) {
-          const tag = view === "both" ? ` · ${kind === "sim" ? t.simTag : t.realTag}` : kind === "sim" ? ` · ${t.simTag}` : "";
+          const tag = lanes.length > 1 ? ` · ${kind === "sim" ? t.simTag : t.realTag}` : kind === "sim" ? ` · ${t.simTag}` : "";
           const room = max - tag.length;
           const short = name.length > room ? name.slice(0, Math.max(4, room - 1)) + "…" : name;
           this._bands(parts, series, y, x, t0, t1, name, kind === "sim");
           parts.push(`<text x="${left - 8}" y="${y + 13}" class="lbl${kind === "sim" ? " simlbl" : ""}" text-anchor="end"><title>${esc(entityId)}</title>${esc(short + tag)}</text>`);
-          y += 18 + (kind === "real" && view === "both" ? 3 : 8);
+          y += 18 + (kind === "real" && lanes.length > 1 ? 3 : 8);
         }
       }
     }
@@ -1439,6 +1458,9 @@ ${this._chartBar()}
     } else if (el.dataset.mremove) {
       s.multi = s.multi.filter((id) => id !== el.dataset.mremove);
       if (s.multiTop === el.dataset.mremove) s.multiTop = null;
+      this._renderBody();
+    } else if (el.dataset.alloverrides) {
+      s.showAllOv = !s.showAllOv;
       this._renderBody();
     } else if (el.dataset.mfilter !== undefined) {
       s.mFilter = el.dataset.mfilter === "" ? null : Number(el.dataset.mfilter);

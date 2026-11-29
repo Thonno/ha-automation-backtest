@@ -465,6 +465,10 @@ class ActionSimulator:
         except UnsupportedFeature as err:
             self._add(rs, path, "service", label, NOT_SIMULATED, str(err), entities=targets)
             return
+        if domain in ("script", "scene"):
+            what = "scripts" if domain == "script" else "scenes"
+            self._add(rs, path, "service", label, NOT_SIMULATED, f"{what} are not simulated", entities=targets)
+            return
         if domain in _NO_STATE_DOMAINS or not targets:
             msg = data.get("message") if isinstance(data, dict) else None
             self._add(rs, path, "service", label, DONE, f"\"{str(msg)[:120]}\"" if msg else "no entity state to change")
