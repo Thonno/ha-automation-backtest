@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-11-29
+
+### Fixed
+- **Together** tab: the automation picked at the top of the panel did not count, so adding one more automation still said "Pick at least two automations". It is now always part of the list (shown as a chip, removable), and when you pick another one at the top it takes its place.
+
+
 ## [1.4.0] - 2026-11-29
 
 ### Added
@@ -103,7 +109,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.2.1...v1.3.0

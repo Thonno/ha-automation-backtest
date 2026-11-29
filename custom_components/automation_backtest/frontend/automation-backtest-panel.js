@@ -359,6 +359,7 @@ class AutomationBacktestPanel extends HTMLElement {
       actView: "both", // real | sim | both (controlled-entity lanes)
       skips: [], // [{path, label}] conditions disabled for the backtest only
       multi: [], // automation entity_ids of the "Together" tab
+      multiTop: null, // the one added from the picker at the top (replaced when that changes)
       multiRes: null,
       mSel: null, // {a, idx}: selected run in the "Together" tab
       mFilter: null, // index of the automation shown in the list, null = all
@@ -866,6 +867,20 @@ ${this._chartBar()}
   }
 
   // --- "Together": several automations on one timeline -------------------------
+
+  // The automation picked at the top always counts in "Together" too.
+  _syncMultiTop() {
+    const s = this._s;
+    const top = s.automation && s.automation !== NEW ? s.automation : null;
+    if (s.multiTop && s.multiTop !== top) s.multi = s.multi.filter((id) => id !== s.multiTop);
+    s.multiTop = null;
+    if (!top) return;
+    if (!s.multi.includes(top)) {
+      s.multi.unshift(top);
+      s.multiTop = top;
+      if (s.multi.length > MULTI_MAX) s.multi.length = MULTI_MAX;
+    }
+  }
 
   _mName(i) {
     const a = this._s.multiRes?.automations[i];
@@ -1417,12 +1432,13 @@ ${this._chartBar()}
       s.view = null;
       s.error = "";
       if (s.tab === "compare" && s.automation && s.automation !== NEW) s.editing = true;
-      if (s.tab === "multi" && !s.multi.length && s.automation && s.automation !== NEW) s.multi = [s.automation];
+      if (s.tab === "multi") this._syncMultiTop();
       this._renderAll();
     } else if (el.classList.contains("go")) {
       s.tab === "run" ? this._runBacktest() : s.tab === "compare" ? this._runCompare() : this._runMulti();
     } else if (el.dataset.mremove) {
       s.multi = s.multi.filter((id) => id !== el.dataset.mremove);
+      if (s.multiTop === el.dataset.mremove) s.multiTop = null;
       this._renderBody();
     } else if (el.dataset.mfilter !== undefined) {
       s.mFilter = el.dataset.mfilter === "" ? null : Number(el.dataset.mfilter);
@@ -1531,6 +1547,7 @@ ${this._chartBar()}
         if (s.tab === "compare") s.tab = "run";
       }
       this._renderAll();
+      this._syncMultiTop();
       if (s.automation && s.automation !== NEW) this._loadSaved();
     } else if (el.classList.contains("madd")) {
       if (el.value && !s.multi.includes(el.value) && s.multi.length < MULTI_MAX) s.multi.push(el.value);
