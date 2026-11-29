@@ -14,9 +14,9 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr, en
 from homeassistant.util import dt as dt_util
 
 from .const import ATTR_AUTOMATION, ATTR_CONFIG, ATTR_DAYS, ATTR_END, ATTR_START, MAX_DAYS
-from .engine import BacktestResult, HistoryStore, StateSnapshot, backtest, extract_entities, wanted_event_types
+from .engine import BacktestResult, GroupResult, HistoryStore, StateSnapshot, backtest, backtest_group, extract_entities, wanted_event_types
 from .engine.purpose import entity_filter, is_purpose
-from .restarts import async_get_downtime, async_get_events
+from .restarts import async_get_downtime, async_get_effects, async_get_events
 from .engine.sun import EVENTS as SUN_EVENTS, days_between, table_provider
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,11 +107,16 @@ def prepare(hass: HomeAssistant, config: dict[str, Any]) -> dict[str, Any]:
     return resolve_action_targets(hass, resolve_purpose_targets(hass, config))
 
 
-async def run(
-    hass: HomeAssistant, config: dict[str, Any], start: datetime, end: datetime, tz: tzinfo
-) -> BacktestResult:
-    config = prepare(hass, config)
-    entity_ids = sorted(extract_entities(config, include_actions=True))
+async def _load(
+    hass: HomeAssistant,
+    configs: list[dict[str, Any]],
+    start: datetime,
+    end: datetime,
+    overrides: dict[str, Any] | None = None,
+    drop: set[tuple[str, float]] | None = None,
+) -> tuple[HistoryStore, list[str]]:
+    """History of every entity the configs use; pinned entities fixed; `drop` = (entity, ts) to leave out."""
+    entity_ids = sorted(set().union(*(extract_entities(c, include_actions=True) for c in configs)) | set(overrides or {}))
     store = HistoryStore()
     missing: list[str] = []
     if entity_ids:
@@ -127,9 +132,15 @@ async def run(
         )
         for entity_id in entity_ids:
             states = recorded.get(entity_id) or []
-            if not states:
+            if not states and entity_id not in (overrides or {}):
                 missing.append(entity_id)
             for state in states:
+                if (
+                    drop
+                    and state.last_updated > start  # what they did before the window stays real
+                    and (entity_id, round(state.last_updated.timestamp(), 3)) in drop
+                ):
+                    continue
                 store.add(
                     StateSnapshot(
                         entity_id=entity_id,
@@ -139,14 +150,12 @@ async def run(
                         last_updated=state.last_updated,
                     )
                 )
+    for entity_id, value in (overrides or {}).items():
+        store.pin(entity_id, value, start - timedelta(days=3650))
+    return store, missing
 
-    downtime = await async_get_downtime(hass, start, end)
-    sun = table_provider(sun_table(hass, start, end, tz))
-    event_types = wanted_event_types(config)
-    events = await async_get_events(hass, event_types, start, end) if event_types else []
-    result = await hass.async_add_executor_job(
-        backtest, config, store, start, end, tz, downtime or [], sun, events or []
-    )
+
+def _warn(result: BacktestResult, events, event_types, downtime, missing) -> None:
     if events is None:
         result.warnings.append("Could not read events from the recorder: event triggers were not replayed")
     elif event_types - {"homeassistant_stop", "homeassistant_started"} and not events:
@@ -164,8 +173,62 @@ async def run(
             "No recorded history for: " + ", ".join(missing)
             + " (excluded from recorder, purged, or not existing in this window)"
         )
-    _LOGGER.debug("Backtest over %s entities: %s", len(entity_ids), result.summary())
+
+
+async def run(
+    hass: HomeAssistant,
+    config: dict[str, Any],
+    start: datetime,
+    end: datetime,
+    tz: tzinfo,
+    overrides: dict[str, Any] | None = None,
+) -> BacktestResult:
+    config = prepare(hass, config)
+    store, missing = await _load(hass, [config], start, end, overrides)
+    downtime = await async_get_downtime(hass, start, end)
+    sun = table_provider(sun_table(hass, start, end, tz))
+    event_types = wanted_event_types(config)
+    events = await async_get_events(hass, event_types, start, end) if event_types else []
+    result = await hass.async_add_executor_job(
+        backtest, config, store, start, end, tz, downtime or [], sun, events or []
+    )
+    _warn(result, events, event_types, downtime, [e for e in missing if e in extract_entities(config, include_actions=True)])
+    _LOGGER.debug("Backtest: %s", result.summary())
     return result
+
+
+async def run_group(
+    hass: HomeAssistant,
+    configs: list[dict[str, Any]],
+    automation_ids: list[str],
+    start: datetime,
+    end: datetime,
+    tz: tzinfo,
+    overrides: dict[str, Any] | None = None,
+) -> tuple[GroupResult, list[str]]:
+    """What-if: the configs in one simulated world, without the real effects of `automation_ids`."""
+    configs = [prepare(hass, c) for c in configs]
+    notes: list[str] = []
+    drop = await async_get_effects(hass, automation_ids, start, end)
+    if drop is None:
+        notes.append(
+            "Could not tell apart in the recorder what these automations really did: "
+            "their real commands stay in the history and may count twice"
+        )
+    store, missing = await _load(hass, configs, start, end, overrides, drop or set())
+    downtime = await async_get_downtime(hass, start, end)
+    sun = table_provider(sun_table(hass, start, end, tz))
+    event_types = set().union(*(wanted_event_types(c) for c in configs))
+    events = await async_get_events(hass, event_types, start, end) if event_types else []
+    group = await hass.async_add_executor_job(
+        backtest_group, configs, store, start, end, tz, downtime or [], sun, events or []
+    )
+    for config, result in zip(configs, group.results):
+        _warn(result, events, wanted_event_types(config), downtime,
+              [e for e in missing if e in extract_entities(config, include_actions=True)])
+    if drop:
+        notes.append(f"{len(drop)} recorded state changes made by these automations were replaced by the simulation")
+    return group, notes
 
 
 _ICONS = {"executed": "✅", "blocked": "⛔", "uncertain": "❔"}

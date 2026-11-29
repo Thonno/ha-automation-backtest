@@ -49,6 +49,12 @@ run:
       selector:
         text:
           multiple: true
+    overrides:
+      example: |
+        input_number.threshold: 30
+        input_select.mode: Away
+      selector:
+        object:
 
 compare:
   fields:
@@ -85,3 +91,9 @@ compare:
       selector:
         text:
           multiple: true
+    overrides:
+      example: |
+        input_number.threshold: 30
+        input_select.mode: Away
+      selector:
+        object:

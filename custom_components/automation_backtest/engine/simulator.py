@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone, tzinfo
 from typing import Any
 
-from .actions import Step, action_list, dry_run
+from .actions import ActionSimulator, Step, Timeline, action_list, controlled_entities, dry_run
 from .conditions import ConditionTrace, EvalContext, evaluate_conditions
-from .history import HistoryStore, SimulatedStates
+from .history import HistoryStore, SimulatedStates, StateChange, StateSnapshot
 from .templates import TemplateRenderer
 from .triggers import BaseTrigger, Firing, TriggerOutput, build_trigger
 from .util import UnsupportedFeature, as_list, iso
@@ -123,6 +123,32 @@ def normalize_automation(config: dict[str, Any]) -> tuple[list[dict], list[Any]]
     return triggers, conditions
 
 
+MAX_CHAIN = 20  # what-if: an automation run caused by this many simulated commands in a row = loop
+MAX_SIMULATED_CHANGES = 20_000
+
+
+@dataclass
+class Loop:
+    """A chain of simulated commands that kept triggering automations (what-if)."""
+
+    time: datetime
+    chain: list[int]  # automation indexes, oldest first
+    entity_id: str
+    count: int = 1  # how many times the same automations looped
+
+    def as_dict(self, tz: tzinfo) -> dict[str, Any]:
+        return {"time": iso(self.time.astimezone(tz)), "chain": list(self.chain), "entity": self.entity_id,
+                "count": self.count}
+
+
+@dataclass
+class GroupResult:
+    results: list[BacktestResult]
+    loops: list[Loop] = field(default_factory=list)
+    simulated: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    truncated: bool = False
+
+
 def backtest(
     config: dict[str, Any],
     history: HistoryStore,
@@ -140,6 +166,41 @@ def backtest(
     fire then, pending `for:` timers are lost, and triggers re-attach to the
     current states once HA has started again.
     """
+    return _replay([config], history, start, end, tz, downtime, sun, events, shared=False).results[0]
+
+
+def backtest_group(
+    configs: list[dict[str, Any]],
+    history: HistoryStore,
+    start: datetime,
+    end: datetime,
+    tz: tzinfo = timezone.utc,
+    downtime: list[tuple[datetime, datetime]] | None = None,
+    sun: Any = None,
+    events: list[Any] | None = None,
+) -> GroupResult:
+    """What-if: several automations in one simulated world.
+
+    The actions of each run are simulated as soon as it fires, and the commands
+    they send become state changes that every automation sees (triggers,
+    conditions, templates). `history` should not contain the real effects of
+    these automations any more (see runner), or they would count twice.
+    """
+    return _replay(configs, history, start, end, tz, downtime, sun, events, shared=True)
+
+
+class _Unit:
+    def __init__(self, idx: int, config: dict[str, Any], result: BacktestResult) -> None:
+        self.idx = idx
+        self.config = config
+        self.result = result
+        self.conditions: list[Any] = []
+        self.triggers: list[BaseTrigger] = []
+        self.disabled: set[int] = set()
+        self.sim: ActionSimulator | None = None
+
+
+def _replay(configs, history, start, end, tz, downtime, sun, events, shared: bool) -> GroupResult:
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("start and end must be timezone-aware")
     if end <= start:
@@ -148,36 +209,45 @@ def backtest(
     windows = sorted(
         (a, b) for a, b in (downtime or []) if b > start and a <= end and b > a
     )
-    result = BacktestResult(start=start, end=end, tz=tz, downtime=windows)
-    raw_triggers, conditions = normalize_automation(config)
-    if not raw_triggers:
-        result.warnings.append("Automation has no triggers")
-        return result
-
-    renderer = TemplateRenderer()
+    renderer = TemplateRenderer(tz)
     states = SimulatedStates(history, start)
     ctx = EvalContext(states=states, now=start, tz=tz, renderer=renderer, sun=sun)
+    group = GroupResult(results=[])
 
-    triggers: list[BaseTrigger] = []
-    for idx, raw in enumerate(raw_triggers):
-        if not isinstance(raw, dict):
-            result.unsupported_triggers.append({"index": idx, "reason": "invalid trigger"})
-            continue
-        if raw.get("enabled") is False:
-            continue
-        try:
-            trig = build_trigger(raw, idx)
-            trig.on_start(ctx)
-        except UnsupportedFeature as err:
-            result.unsupported_triggers.append(
-                {"index": idx, "platform": raw.get("trigger") or raw.get("platform"), "reason": str(err)}
-            )
-            continue
-        triggers.append(trig)
+    timeline = None
+    if shared:
+        targets = sorted({e for c in configs if action_list(c) for e in controlled_entities(c)})
+        timeline = Timeline(history, targets, start, merged=True)
 
-    if not triggers:
-        result.warnings.append("None of the triggers can be simulated")
-        return result
+    units: list[_Unit] = []
+    for idx, config in enumerate(configs):
+        result = BacktestResult(start=start, end=end, tz=tz, downtime=windows)
+        group.results.append(result)
+        unit = _Unit(idx, config, result)
+        units.append(unit)
+        raw_triggers, unit.conditions = normalize_automation(config)
+        if not raw_triggers:
+            result.warnings.append("Automation has no triggers")
+            continue
+        for t_idx, raw in enumerate(raw_triggers):
+            if not isinstance(raw, dict):
+                result.unsupported_triggers.append({"index": t_idx, "reason": "invalid trigger"})
+                continue
+            if raw.get("enabled") is False:
+                continue
+            try:
+                trig = build_trigger(raw, t_idx)
+                trig.on_start(ctx)
+            except UnsupportedFeature as err:
+                result.unsupported_triggers.append(
+                    {"index": t_idx, "platform": raw.get("trigger") or raw.get("platform"), "reason": str(err)}
+                )
+                continue
+            unit.triggers.append(trig)
+        if not unit.triggers:
+            result.warnings.append("None of the triggers can be simulated")
+        if shared and action_list(config):
+            unit.sim = ActionSimulator(config, history, start, end, tz, sun, timeline=timeline)
 
     queue: list[tuple] = []
     seq = 0
@@ -189,7 +259,7 @@ def backtest(
         heapq.heappush(queue, (when, prio, seq, payload))
 
     for change in history.changes_between(start, end):
-        push(change.time, _PRIO_CHANGE, ("change", change))
+        push(change.time, _PRIO_CHANGE, ("change", change, ()))
     for event in events or []:
         if start < event.time <= end:
             # stop is handled with the 'down' marker, started with the 'up' marker
@@ -197,34 +267,72 @@ def backtest(
                 stops_or_starts.append(event)
             else:
                 push(event.time, _PRIO_CHANGE, ("event", event))
-    disabled: set[int] = set()
-    for trig in triggers:
-        try:
-            for when in trig.scheduled_times(start, end, tz):
-                push(when, _PRIO_SCHEDULED, ("scheduled", trig))
-        except UnsupportedFeature as err:
-            result.unsupported_triggers.append(
-                {"index": trig.index, "platform": trig.platform, "reason": str(err)}
-            )
-            disabled.add(trig.index)
+    for unit in units:
+        for trig in unit.triggers:
+            try:
+                for when in trig.scheduled_times(start, end, tz):
+                    push(when, _PRIO_SCHEDULED, ("scheduled", unit, trig))
+            except UnsupportedFeature as err:
+                unit.result.unsupported_triggers.append(
+                    {"index": trig.index, "platform": trig.platform, "reason": str(err)}
+                )
+                unit.disabled.add(trig.index)
 
-    def handle(trig: BaseTrigger, output: TriggerOutput) -> None:
+    chain: tuple[int, ...] = ()  # what-if: automations that led to the change being handled
+    simulated_changes = 0
+    looped: dict[tuple[int, ...], Loop] = {}
+    cur_entity = ""
+
+    def act(unit: _Unit, run: Run, run_chain: tuple[int, ...]) -> None:
+        """What-if: simulate the actions now and queue their commands as state changes."""
+        nonlocal simulated_changes
+        if unit.sim is None or run.status != EXECUTED:
+            return
+        if len(run_chain) >= MAX_CHAIN:
+            key = tuple(sorted(set(run_chain) | {unit.idx}))
+            run.action_note = "loop"
+            if key in looped:
+                looped[key].count += 1
+            else:
+                looped[key] = Loop(run.time, list(run_chain[-8:]) + [unit.idx], cur_entity)
+                group.loops.append(looped[key])
+            return
+        run_idx = len(unit.result.runs) - 1
+        steps, note = unit.sim.simulate(unit.idx * 1_000_000 + run_idx, run.time, run.variables)
+        run.actions, run.action_note = steps, note
+        for step in steps:
+            for eid in step.effects:
+                if simulated_changes >= MAX_SIMULATED_CHANGES:
+                    group.truncated = True
+                    return
+                simulated_changes += 1
+                push(step.time, _PRIO_CHANGE, ("sim", eid, run_chain + (unit.idx,)))
+
+    def handle(unit: _Unit, trig: BaseTrigger, output: TriggerOutput) -> None:
         for timer in output.timers:
             if timer.time <= end:
-                push(timer.time, _PRIO_TIMER, ("timer", trig, timer.key, timer.token))
+                push(timer.time, _PRIO_TIMER, ("timer", unit, trig, timer.key, timer.token))
         for firing in output.firings:
-            result.runs.append(_evaluate_run(trig, firing, conditions, ctx))
+            run = _evaluate_run(trig, firing, unit.conditions, ctx)
+            unit.result.runs.append(run)
+            if shared:
+                act(unit, run, chain)
 
-    def safe(trig: BaseTrigger, fn, *args) -> None:
-        if trig.index in disabled:
+    def safe(unit: _Unit, trig: BaseTrigger, fn, *args) -> None:
+        if trig.index in unit.disabled:
             return
         try:
-            handle(trig, fn(*args))
+            handle(unit, trig, fn(*args))
         except UnsupportedFeature as err:
-            disabled.add(trig.index)
-            result.warnings.append(
+            unit.disabled.add(trig.index)
+            unit.result.warnings.append(
                 f"Trigger {trig.index} ({trig.platform}) stopped at {iso(ctx.now.astimezone(tz))}: {err}"
             )
+
+    def each(fn, *args) -> None:
+        for unit in units:
+            for trig in unit.triggers:
+                safe(unit, trig, getattr(trig, fn), *args)
 
     offline = False
     for down, up in windows:
@@ -235,62 +343,95 @@ def backtest(
         if up <= end:
             push(up, _PRIO_DOWNTIME, ("up",))
 
-    def rearm(trig: BaseTrigger) -> None:
-        if trig.index in disabled:
+    def rearm(unit: _Unit, trig: BaseTrigger) -> None:
+        if trig.index in unit.disabled:
             return
         try:
             trig.rearm(ctx)
         except UnsupportedFeature as err:
-            disabled.add(trig.index)
-            result.warnings.append(f"Trigger {trig.index} ({trig.platform}) could not re-arm: {err}")
+            unit.disabled.add(trig.index)
+            unit.result.warnings.append(f"Trigger {trig.index} ({trig.platform}) could not re-arm: {err}")
 
     while queue:
         when, _prio, _seq, payload = heapq.heappop(queue)
         ctx.now = when
         kind = payload[0]
+        chain = ()
+        cur_entity = ""
         if kind == "down":
             for event in stops_or_starts:  # clean stop: shutdown triggers still run
                 if event.event_type == "homeassistant_stop" and abs((event.time - when).total_seconds()) < 1:
-                    for trig in triggers:
-                        safe(trig, trig.on_event, event, ctx)
+                    each("on_event", event, ctx)
             offline = True
-            for trig in triggers:
-                trig.cancel_pending()
+            for unit in units:
+                for trig in unit.triggers:
+                    trig.cancel_pending()
         elif kind == "up":
             offline = False
-            for trig in triggers:
-                rearm(trig)
+            for unit in units:
+                for trig in unit.triggers:
+                    rearm(unit, trig)
             for event in stops_or_starts:
                 if event.event_type == "homeassistant_started" and abs((event.time - when).total_seconds()) < 1:
-                    for trig in triggers:
-                        safe(trig, trig.on_event, event, ctx)
+                    each("on_event", event, ctx)
         elif kind == "event":
             if not offline:
-                for trig in triggers:
-                    safe(trig, trig.on_event, payload[1], ctx)
-        elif kind == "change":
-            change = payload[1]
+                each("on_event", payload[1], ctx)
+        elif kind in ("change", "sim"):
+            if kind == "change":
+                change = payload[1]
+                if timeline is not None and change.entity_id in timeline:
+                    # the merged timeline decides (a simulated command may be newer)
+                    change = _timeline_change(states, timeline, change.entity_id, when)
+            else:
+                change = _timeline_change(states, timeline, payload[1], when)
+                chain = payload[2]
+            if change is None:
+                continue
+            cur_entity = change.entity_id
             states.apply(change)
             if not offline:
-                for trig in triggers:
-                    safe(trig, trig.on_change, change, ctx)
+                each("on_change", change, ctx)
         elif offline:
             continue  # time triggers and 'for:' timers do not run while HA is down
         elif kind == "scheduled":
-            trig = payload[1]
-            safe(trig, trig.on_scheduled, ctx)
+            _, unit, trig = payload
+            safe(unit, trig, trig.on_scheduled, ctx)
         else:  # timer
-            _, trig, key, token = payload
-            safe(trig, trig.on_timer, key, token, ctx)
+            _, unit, trig, key, token = payload
+            safe(unit, trig, trig.on_timer, key, token, ctx)
 
-    result.runs.sort(key=lambda r: (r.time, r.trigger_index))
-    if action_list(config):
-        sim, outcomes = dry_run(config, result.runs, history, start, end, tz, sun)
+    for unit in units:
+        result = unit.result
+        result.runs.sort(key=lambda r: (r.time, r.trigger_index))
+        if not action_list(unit.config):
+            continue
+        if shared:
+            result.controlled = unit.sim.targets if unit.sim else []
+            continue
+        sim, outcomes = dry_run(unit.config, result.runs, history, start, end, tz, sun)
         for run, (steps, note) in zip(result.runs, outcomes):
             run.actions, run.action_note = steps, note
         result.controlled = sim.targets
         result.simulated = sim.series()
-    return result
+    if timeline is not None:
+        group.simulated = {eid: timeline.series(eid, end, tz) for eid in timeline._times}
+        for result in group.results:
+            result.simulated = {eid: group.simulated[eid] for eid in result.controlled if eid in group.simulated}
+    return group
+
+
+def _timeline_change(states: SimulatedStates, timeline, entity_id: str, when: datetime) -> StateChange | None:
+    """The change the merged timeline makes at `when`, or None if nothing changes."""
+    new = timeline.at(entity_id, when)
+    old = states.get(entity_id)
+    if old is not None and old.state == new.state and old.attributes == new.attributes:
+        return None
+    if old is not None and old.state == new.state:
+        new = StateSnapshot(new.entity_id, new.state, new.attributes, old.last_changed, when)
+    elif new.last_updated != when:
+        new = StateSnapshot(new.entity_id, new.state, new.attributes, when, when)
+    return StateChange(when, entity_id, old, new)
 
 
 def wanted_event_types(config: dict[str, Any]) -> set[str]:

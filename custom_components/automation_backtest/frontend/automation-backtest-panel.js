@@ -24,6 +24,28 @@ const STR = {
     tabRun: "Backtest",
     tabCompare: "Compare",
     tabMulti: "Together",
+    ovHead: "Fixed entities",
+    ovHint: "These entities keep one value for the whole backtest instead of their history (all tabs). Triggers on them don't fire.",
+    ovAdd: "＋ Fix an entity",
+    ovEntity: "Entity",
+    ovValue: "Value",
+    ovApply: "Add",
+    whatif: "Simulate together (what-if)",
+    whatifHint: "The automations run in one simulated world: what one does can trigger or block the others. Their real commands are taken out of the history and replaced by the simulated ones.",
+    whatifDraft: "Try a change to {a}",
+    whatifNew: "The new automation (draft) joins the group.",
+    draftTag: "draft",
+    draftName: "New automation (draft)",
+    loopsHead: "Loops",
+    loopTxt: "{chain}: kept triggering each other from {t} on ({e}). Stopped after {n} simulated commands in a row",
+    loopTimes: "{n} times",
+    noLoops: "No loops.",
+    loopsBefore: "Before the change: {n} loop(s).",
+    changesHead: "What the change does",
+    beforeAfter: "before → after",
+    onlyBefore: "Only before",
+    onlyAfter: "Only after",
+    noChange: "Same runs as before.",
     runMulti: "Run together",
     multiRunning: "Replaying the automations…",
     multiHint: "Pick 2–6 saved automations. Each one is replayed on the real history, then they are shown on one timeline with how they touch each other.",
@@ -127,7 +149,7 @@ const STR = {
     simTag: "sim",
     realTag: "real",
     simHint: "Simulated = the state if only this automation had driven it",
-    actionNote: { skipped: "mode: single — already running, this run would be skipped", restarted: "mode: restart — the previous run was cut short", queued: "mode: queued — waits for the previous run" },
+    actionNote: { skipped: "mode: single — already running, this run would be skipped", restarted: "mode: restart — the previous run was cut short", queued: "mode: queued — waits for the previous run", loop: "Loop: the actions were not simulated any more (same automations triggering each other)" },
     stepResult: { done: "Done", not_simulated: "Not simulated", skipped: "Skipped", stopped: "Stopped" },
     status: { executed: "Executed", blocked: "Blocked", uncertain: "Uncertain" },
   },
@@ -149,6 +171,28 @@ const STR = {
     tabRun: "Backtest",
     tabCompare: "Confronta",
     tabMulti: "Insieme",
+    ovHead: "Entità fissate",
+    ovHint: "Queste entità tengono un solo valore per tutto il backtest al posto del loro storico (in tutti i tab). I trigger su di esse non scattano.",
+    ovAdd: "＋ Fissa un'entità",
+    ovEntity: "Entità",
+    ovValue: "Valore",
+    ovApply: "Aggiungi",
+    whatif: "Simula insieme (what-if)",
+    whatifHint: "Le automazioni girano in un unico mondo simulato: quello che fa una può far scattare o bloccare le altre. I loro comandi reali vengono tolti dallo storico e sostituiti da quelli simulati.",
+    whatifDraft: "Prova una modifica a {a}",
+    whatifNew: "La nuova automazione (bozza) entra nel gruppo.",
+    draftTag: "bozza",
+    draftName: "Nuova automazione (bozza)",
+    loopsHead: "Loop",
+    loopTxt: "{chain}: hanno continuato a farsi scattare a vicenda dalle {t} ({e}). Fermato dopo {n} comandi simulati di fila",
+    loopTimes: "{n} volte",
+    noLoops: "Nessun loop.",
+    loopsBefore: "Prima della modifica: {n} loop.",
+    changesHead: "Cosa cambia con la modifica",
+    beforeAfter: "prima → dopo",
+    onlyBefore: "Solo prima",
+    onlyAfter: "Solo dopo",
+    noChange: "Stesse esecuzioni di prima.",
     runMulti: "Esegui insieme",
     multiRunning: "Rigioco le automazioni…",
     multiHint: "Scegli da 2 a 6 automazioni salvate. Ognuna viene rigiocata sullo storico reale, poi sono mostrate su un'unica timeline con i punti in cui si toccano.",
@@ -252,7 +296,7 @@ const STR = {
     simTag: "sim",
     realTag: "reale",
     simHint: "Simulato = lo stato se a comandarla fosse stata solo questa automazione",
-    actionNote: { skipped: "mode: single — già in esecuzione, questa esecuzione verrebbe saltata", restarted: "mode: restart — l'esecuzione precedente viene interrotta", queued: "mode: queued — aspetta la fine della precedente" },
+    actionNote: { skipped: "mode: single — già in esecuzione, questa esecuzione verrebbe saltata", restarted: "mode: restart — l'esecuzione precedente viene interrotta", queued: "mode: queued — aspetta la fine della precedente", loop: "Loop: le azioni non sono più state simulate (le stesse automazioni si fanno scattare a vicenda)" },
     stepResult: { done: "Fatto", not_simulated: "Non simulato", skipped: "Saltato", stopped: "Interrotta" },
     status: { executed: "Eseguita", blocked: "Bloccata", uncertain: "Incerta" },
   },
@@ -374,6 +418,9 @@ class AutomationBacktestPanel extends HTMLElement {
       mSel: null, // {a, idx}: selected run in the "Together" tab
       mFilter: null, // index of the automation shown in the list, null = all
       showAllOv: false, // Together: list every hand-over, not only the conflicts
+      overrides: [], // [{entity, value}] fixed for the whole backtest (all tabs)
+      ovOpen: false,
+      whatif: false, // Together: one simulated world
     };
     this._drag = null;
   }
@@ -602,6 +649,7 @@ class AutomationBacktestPanel extends HTMLElement {
     const t = this._t;
     let html = "";
     if (s.error) html += `<div class="banner error">${esc(s.error)}</div>`;
+    html += this._overridesCard();
     html += s.tab === "run" ? this._runTab() : s.tab === "compare" ? this._compareTab() : this._multiTab();
     if (s.loading) html += `<div class="loading"><span class="spinner"></span>${esc(s.tab === "run" ? t.running : s.tab === "compare" ? t.comparing : t.multiRunning)}</div>`;
     this._body.innerHTML = html;
@@ -609,7 +657,7 @@ class AutomationBacktestPanel extends HTMLElement {
     this._renderChartOnly();
   }
 
-  _draftEditor(forCompare = false) {
+  _draftEditor(forCompare = false, title = "") {
     const t = this._t;
     const s = this._s;
     if (!s.automation) return "";
@@ -622,7 +670,7 @@ class AutomationBacktestPanel extends HTMLElement {
       : `<a class="link" href="/config/automation/edit/${encodeURIComponent(cfgId)}" target="_top">${esc(t.openInHa)} ↗</a>`;
     const open = isNew || forCompare || s.editing;
     let html = `<div class="card draft">`;
-    if (forCompare) html += `<h3>${esc(t.versionB)}</h3>`;
+    if (forCompare) html += `<h3>${esc(title || t.versionB)}</h3>`;
     if (isNew) html += `<p class="muted hint-p">${esc(t.newHint)}</p>`;
     if (s.fromEditor) html += `<div class="badge warn">${esc(t.draftFromEditor)}</div>`;
     if (!isNew && !forCompare) {
@@ -877,6 +925,39 @@ ${this._chartBar()}
     return html;
   }
 
+  // --- fixed entities ---------------------------------------------------------------
+
+  _overridesCard() {
+    const t = this._t;
+    const s = this._s;
+    if (!s.overrides.length && !s.ovOpen) return `<div class="ov-open"><button class="flat ov-toggle">${esc(t.ovAdd)}</button></div>`;
+    const items = s.overrides
+      .map((o) => `<span class="mchip"><code>${esc(o.entity)}</code>&nbsp;=&nbsp;<b>${esc(o.value)}</b><button class="flat" data-ovremove="${esc(o.entity)}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">✕</button></span>`)
+      .join("");
+    const ids = Object.keys(this._hass.states).sort();
+    return `<div class="card ov"><b>${esc(t.ovHead)}</b> <span class="muted hint">· ${esc(t.ovHint)}</span>
+      <div class="mchips">${items}
+        <input class="ov-entity" list="abt-ov-entities" placeholder="${esc(t.ovEntity)}" aria-label="${esc(t.ovEntity)}">
+        <input class="ov-value" list="abt-ov-values" placeholder="${esc(t.ovValue)}" aria-label="${esc(t.ovValue)}">
+        <button class="flat ov-add">${esc(t.ovApply)}</button>
+      </div>
+      <datalist id="abt-ov-entities">${ids.map((e) => `<option value="${esc(e)}">`).join("")}</datalist>
+      <datalist id="abt-ov-values"></datalist></div>`;
+  }
+
+  _ovValues(entityId) {
+    const st = this._hass.states[entityId];
+    if (!st) return [];
+    const domain = entityId.split(".")[0];
+    const opts = Array.isArray(st.attributes?.options) ? st.attributes.options.map(String) : [];
+    if (opts.length) return opts;
+    if (["input_boolean", "switch", "light", "fan", "binary_sensor", "automation", "siren"].includes(domain)) return ["on", "off"];
+    if (domain === "person" || domain === "device_tracker") return ["home", "not_home"];
+    if (domain === "cover") return ["open", "closed"];
+    if (domain === "lock") return ["locked", "unlocked"];
+    return [st.state];
+  }
+
   // --- "Together": several automations on one timeline -------------------------
 
   // The automation picked at the top always counts in "Together" too.
@@ -896,7 +977,9 @@ ${this._chartBar()}
   _mName(i) {
     const a = this._s.multiRes?.automations[i];
     if (!a) return "";
-    return a.alias || this._hass.states[a.id]?.attributes?.friendly_name || a.id;
+    if (!a.id) return this._t.draftName;
+    const name = a.alias || this._hass.states[a.id]?.attributes?.friendly_name || a.id;
+    return a.draft ? `${name} (${this._t.draftTag})` : name;
   }
 
   _mColor(i) {
@@ -933,15 +1016,28 @@ ${this._chartBar()}
           .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.state === "off" ? " (off)" : ""}</option>`)
           .join("")}</select>`
       : `<span class="muted">${esc(this._fill(t.multiMax, { n: MULTI_MAX }))}</span>`;
-    let html = `<div class="card mpick"><p class="muted hint-p">${esc(t.multiHint)}</p><div class="mchips">${chosen}${add}</div></div>`;
+    const top = s.automation && (s.automation === NEW || s.multi.includes(s.automation)) ? s.automation : null;
+    const topName = top === NEW ? t.draftName : byId[top]?.name || top;
+    const whatif = `<label class="check"><input type="checkbox" class="whatif-toggle" ${s.whatif ? "checked" : ""}> ${esc(t.whatif)}</label>
+      ${s.whatif ? `<p class="muted hint-p">${esc(t.whatifHint)}</p>` : ""}
+      ${s.whatif && top && top !== NEW ? `<label class="check"><input type="checkbox" class="draft-toggle" ${s.editing ? "checked" : ""}> ${esc(this._fill(t.whatifDraft, { a: topName }))}</label>` : ""}
+      ${s.whatif && top === NEW ? `<p class="muted hint-p">${esc(t.whatifNew)}</p>` : ""}`;
+    let html = `<div class="card mpick"><p class="muted hint-p">${esc(t.multiHint)}</p><div class="mchips">${chosen}${add}</div>${whatif}</div>`;
+    if (s.whatif && top && (top === NEW || s.editing)) html += this._draftEditor(true, `${topName} · ${t.draftTag}`);
     const m = s.multiRes;
     if (!m) return html;
 
     // one chip per automation, also a filter for the list
+    const prev = (i, key) => {
+      const b = m.before?.automations?.[i]?.summary;
+      return b && b[key] !== m.automations[i].summary[key] ? `${b[key]}→` : "";
+    };
     html += `<div class="chips"><button class="chip${s.mFilter === null ? " on" : ""}" data-mfilter="">${esc(t.allAutomations)}</button>${m.automations
       .map((a, i) => `<button class="chip mchipres${s.mFilter === i ? " on" : ""}" data-mfilter="${i}" style="--mc:${this._mColor(i)}">${esc(this._mName(i))}
-        <b>${a.summary.executed}</b>${ICON.executed} <b>${a.summary.blocked}</b>${ICON.blocked}${a.summary.uncertain ? ` <b>${a.summary.uncertain}</b>${ICON.uncertain}` : ""}</button>`)
+        <b>${prev(i, "executed")}${a.summary.executed}</b>${ICON.executed} <b>${prev(i, "blocked")}${a.summary.blocked}</b>${ICON.blocked}${a.summary.uncertain ? ` <b>${a.summary.uncertain}</b>${ICON.uncertain}` : ""}</button>`)
       .join("")}</div>`;
+    if (m.notes?.length) html += `<div class="banner info">${m.notes.map(esc).join("<br>")}</div>`;
+    if (m.whatif) html += this._loopsCard(m) + this._changesCard(m);
     html += m.automations
       .map((a, i) => this._notices({
         ...a,
@@ -974,6 +1070,43 @@ ${this._chartBar()}
     const detail = sel ? this._detail(sel, s.mSel.idx, `<p>${this._mTag(s.mSel.a)}</p>`) : `<div class="empty">${esc(t.pickRun)}</div>`;
     html += `<div class="split"><div class="card list">${list}</div><div class="card detail">${detail}</div></div>`;
     return html;
+  }
+
+  _loopsCard(m) {
+    const t = this._t;
+    const before = m.before ? `<p class="muted">${esc(this._fill(t.loopsBefore, { n: m.before.loops.length }))}</p>` : "";
+    if (!m.loops.length) return m.before?.loops.length ? `<div class="card inter"><h3>${esc(t.loopsHead)}</h3><p>✓ ${esc(t.noLoops)}</p>${before}</div>` : "";
+    const items = m.loops
+      .map((lp) => {
+        const ms = Date.parse(lp.time);
+        const names = lp.chain.map((i) => this._mName(i));
+        const chain = names.filter((n, k) => k === 0 || n !== names[k - 1]).join(" → ");
+        const txt = this._fill(t.loopTxt, {
+          chain, t: this._fmtFull(ms), e: this._hass.states[lp.entity]?.attributes?.friendly_name || lp.entity || "?", n: 20,
+        });
+        return `<li><button class="flat centre" data-ms="${ms}">${esc(this._fmtFull(ms))}</button> <span>${esc(txt)}</span>${lp.count > 1 ? ` <span class="badge warn">${esc(this._fill(t.loopTimes, { n: lp.count }))}</span>` : ""}</li>`;
+      })
+      .join("");
+    return `<div class="card inter loops"><h3>⟳ ${esc(t.loopsHead)}</h3><ul class="mlist">${items}</ul>${before}</div>`;
+  }
+
+  _changesCard(m) {
+    const t = this._t;
+    if (!m.before) return "";
+    const rows = m.automations
+      .map((a, i) => {
+        const b = m.before.automations[i];
+        if (!b) return `<li>${this._mTag(i)} <span class="muted">${esc(t.beforeAfter)}:</span> — → <b>${a.summary.executed}</b>${ICON.executed}</li>`;
+        const d = b.diff;
+        if (!d.summary.only_a && !d.summary.only_b && !d.summary.shifted) return `<li>${this._mTag(i)} <span class="muted">${esc(t.noChange)}</span></li>`;
+        const list = (items, label) => (items.length
+          ? `<div class="muted">${esc(label)}: ${items.slice(0, 12).map((x) => `<button class="flat centre" data-ms="${Date.parse(x.time)}">${esc(this._fmtFull(Date.parse(x.time)))}</button>`).join(" ")}${items.length > 12 ? ` ${esc(this._fill(t.moreItems, { n: items.length - 12 }))}` : ""}</div>`
+          : "");
+        return `<li>${this._mTag(i)} <span class="muted">${esc(t.beforeAfter)}:</span> <b>${b.summary.executed} → ${a.summary.executed}</b>${ICON.executed}
+          ${list(d.only_a, t.onlyBefore)}${list(d.only_b, t.onlyAfter)}${d.shifted?.length ? list(d.shifted.map((x) => ({ time: x.b_time })), t.shifted) : ""}</li>`;
+      })
+      .join("");
+    return `<div class="card inter"><h3>${esc(t.changesHead)}</h3><ul class="mlist">${rows}</ul></div>`;
   }
 
   _interactionsCard(x) {
@@ -1036,7 +1169,7 @@ ${this._chartBar()}
     const t = this._t;
     const touch = !!window.matchMedia?.("(pointer: coarse)").matches;
     const v = !!this._s.view;
-    const ctl = this._s.tab === "run" && this._s.result?.controlled?.length
+    const ctl = (this._s.tab === "run" && this._s.result?.controlled?.length) || (this._s.tab === "multi" && this._s.multiRes?.whatif && this._s.multiRes.controlled?.length)
       ? `<span class="seg actview" title="${esc(t.simHint)}">${["real", "sim", "both"]
           .map((k) => `<button class="${this._s.actView === k ? "on" : ""}" data-actview="${k}">${esc(t[{ real: "viewReal", sim: "viewSim", both: "viewBoth" }[k]])}</button>`)
           .join("")}</span>`
@@ -1088,7 +1221,7 @@ ${this._chartBar()}
         thresholds: m.automations.flatMap((a) => a.thresholds || []),
         restarts: m.automations[0].restarts || [],
         controlled: m.controlled || [],
-        simulated: {},
+        simulated: m.simulated || {},
       };
     } else {
       host.innerHTML = "";
@@ -1459,6 +1592,21 @@ ${this._chartBar()}
       s.multi = s.multi.filter((id) => id !== el.dataset.mremove);
       if (s.multiTop === el.dataset.mremove) s.multiTop = null;
       this._renderBody();
+    } else if (el.classList.contains("ov-toggle")) {
+      s.ovOpen = true;
+      this._renderBody();
+      this.shadowRoot.querySelector(".ov-entity")?.focus();
+    } else if (el.classList.contains("ov-add")) {
+      const entity = (this.shadowRoot.querySelector(".ov-entity")?.value || "").trim();
+      const value = (this.shadowRoot.querySelector(".ov-value")?.value || "").trim();
+      if (/^[a-z_]+\.[a-z0-9_]+$/.test(entity) && value !== "") {
+        s.overrides = s.overrides.filter((o) => o.entity !== entity).concat([{ entity, value }]);
+        this._renderBody();
+      }
+    } else if (el.dataset.ovremove) {
+      s.overrides = s.overrides.filter((o) => o.entity !== el.dataset.ovremove);
+      if (!s.overrides.length) s.ovOpen = false;
+      this._renderBody();
     } else if (el.dataset.alloverrides) {
       s.showAllOv = !s.showAllOv;
       this._renderBody();
@@ -1530,6 +1678,9 @@ ${this._chartBar()}
       const again = this.shadowRoot.querySelector(".filter");
       again.focus();
       again.setSelectionRange(pos, pos);
+    } else if (el.classList.contains("ov-entity")) {
+      const list = this.shadowRoot.querySelector("#abt-ov-values");
+      if (list) list.innerHTML = this._ovValues(el.value.trim()).map((v) => `<option value="${esc(v)}">`).join("");
     } else if (el.classList.contains("yaml-a")) {
       s.yaml = el.value;
       this._markDirty();
@@ -1571,6 +1722,11 @@ ${this._chartBar()}
       this._renderAll();
       this._syncMultiTop();
       if (s.automation && s.automation !== NEW) this._loadSaved();
+    } else if (el.classList.contains("whatif-toggle")) {
+      s.whatif = el.checked;
+      s.multiRes = null;
+      if (s.whatif && s.automation === NEW) s.editing = true;
+      this._renderBody();
     } else if (el.classList.contains("madd")) {
       if (el.value && !s.multi.includes(el.value) && s.multi.length < MULTI_MAX) s.multi.push(el.value);
       this._renderBody();
@@ -1599,8 +1755,9 @@ ${this._chartBar()}
 
   _periodMsg() {
     const s = this._s;
-    if (s.custom && s.start && s.end) return { start: s.start, end: s.end };
-    return { days: s.days };
+    const out = s.custom && s.start && s.end ? { start: s.start, end: s.end } : { days: s.days };
+    if (s.overrides.length) out.overrides = Object.fromEntries(s.overrides.map((o) => [o.entity, o.value]));
+    return out;
   }
 
   async _loadDraft(automation) {
@@ -2038,7 +2195,8 @@ ${this._chartBar()}
   async _runMulti() {
     const s = this._s;
     const t = this._t;
-    if (s.multi.length < 2) {
+    const withNew = s.whatif && s.automation === NEW;
+    if (s.multi.length + (withNew ? 1 : 0) < 2) {
       s.error = t.multiNeedTwo;
       this._renderBody();
       return;
@@ -2052,7 +2210,16 @@ ${this._chartBar()}
     this._renderControls();
     this._renderBody();
     try {
-      const res = await this._ws({ type: "automation_backtest/multi", automations: s.multi, ...this._periodMsg() });
+      const msg = { type: "automation_backtest/multi", automations: s.multi, ...this._periodMsg() };
+      if (s.whatif) {
+        msg.whatif = true;
+        if (withNew) Object.assign(msg, this._draftPayload("draft", "draft_yaml"));
+        else if (s.editing && s.dirty && s.multi.includes(s.automation)) {
+          Object.assign(msg, this._draftPayload("draft", "draft_yaml"));
+          msg.draft_for = s.automation;
+        }
+      }
+      const res = await this._ws(msg);
       const controlled = (res.controlled || []).slice(0, MAX_CONTROLLED_LANES);
       s.history = await this._loadHistory(
         res.entities.filter((e) => !controlled.includes(e)).slice(0, MAX_ENTITY_LANES).concat(controlled),
@@ -2138,6 +2305,13 @@ button.flat{background:none;border:0;color:var(--acct);font:inherit;font-weight:
 .badge.warn{display:inline-block;background:var(--accbg);border:var(--accbd);color:var(--acct);border-radius:99px;padding:4px 11px;font-size:12px;font-weight:700;margin-bottom:8px}
 .row{display:flex;gap:12px;align-items:center;margin-top:8px}
 .mchips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ov-open{margin:-6px 0 8px}
+.card.ov .mchips{margin-top:8px}
+.ov-entity{flex:2 1 220px;min-width:0}
+.ov-value{flex:1 1 120px;min-width:0}
+.mpick .check{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:14px}
+.inter.loops{border-color:rgba(255,122,107,.45)}
+.inter.loops h3{color:var(--out)}
 .mchip{display:inline-flex;align-items:center;gap:2px;border:var(--bd);background:var(--tile);border-radius:99px;padding:3px 4px 3px 12px;font-size:13px;font-weight:600;max-width:100%;min-width:0}
 .mchip button.flat{padding:2px 8px;font-size:12px}
 .mchips select{flex:1;min-width:160px;max-width:100%}

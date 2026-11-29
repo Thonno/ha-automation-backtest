@@ -46,6 +46,10 @@
         "skip_conditions": {
           "name": "Salta condizioni",
           "description": "Percorsi delle condizioni da considerare disabilitate solo in questo backtest (come mostrati nei risultati, es. condition/0 o action/2/if/0). L'automazione non viene modificata."
+        },
+        "overrides": {
+          "name": "Entità fissate",
+          "description": "Entità fissate a un valore per tutto il backtest al posto del loro storico (entity_id: stato). I trigger su di esse non scattano; condizioni e template vedono il valore fissato."
         }
       }
     },
@@ -80,6 +84,10 @@
         "skip_conditions": {
           "name": "Salta condizioni",
           "description": "Percorsi delle condizioni da considerare disabilitate in entrambe le versioni, solo per questo confronto."
+        },
+        "overrides": {
+          "name": "Entità fissate",
+          "description": "Entità fissate a un valore in entrambe le versioni (entity_id: stato)."
         }
       }
     }

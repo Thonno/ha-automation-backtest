@@ -40,6 +40,7 @@ _REGISTERED = f"{DOMAIN}_ws_registered"
 _EDITABLE_KEYS = ("triggers", "trigger", "conditions", "condition", "actions", "action")
 
 _PERIOD = {
+    vol.Optional("overrides"): {str: vol.Coerce(str)},
     vol.Optional("start"): str,
     vol.Optional("end"): str,
     vol.Optional("days", default=DEFAULT_DAYS): vol.All(
@@ -172,7 +173,7 @@ async def ws_run(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
         config = await _source_config(hass, msg, "config_yaml")
         config, skipped = apply_skips(config, msg.get("skip_conditions"))
         start, end, tz = runner.period(hass, _period_data(msg))
-        result = await runner.run(hass, config, start, end, tz)
+        result = await runner.run(hass, config, start, end, tz, msg.get("overrides"))
     except HomeAssistantError as err:
         _error(connection, msg["id"], err)
         return
@@ -204,8 +205,8 @@ async def ws_compare(hass: HomeAssistant, connection, msg: dict[str, Any]) -> No
         config_a, skipped_a = apply_skips(config_a, msg.get("skip_conditions"))
         config_b, skipped_b = apply_skips(config_b, msg.get("skip_conditions"))
         start, end, tz = runner.period(hass, _period_data(msg))
-        result_a = await runner.run(hass, config_a, start, end, tz)
-        result_b = await runner.run(hass, config_b, start, end, tz)
+        result_a = await runner.run(hass, config_a, start, end, tz, msg.get("overrides"))
+        result_b = await runner.run(hass, config_b, start, end, tz, msg.get("overrides"))
     except HomeAssistantError as err:
         _error(connection, msg["id"], err)
         return
@@ -226,39 +227,99 @@ async def ws_compare(hass: HomeAssistant, connection, msg: dict[str, Any]) -> No
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/multi",
-        vol.Required("automations"): vol.All([str], vol.Length(min=2, max=MULTI_MAX)),
+        vol.Required("automations"): vol.All([str], vol.Length(min=1, max=MULTI_MAX)),
+        vol.Optional("whatif", default=False): bool,
+        vol.Optional("draft_for"): str,
+        vol.Exclusive("draft", "draft"): dict,
+        vol.Exclusive("draft_yaml", "draft"): str,
         **_PERIOD,
     }
 )
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_multi(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
-    """Each automation replayed on its own, then read side by side."""
+    """Several automations: each on the real history, or (whatif) in one simulated world."""
     ids = list(dict.fromkeys(msg["automations"]))
+    overrides = msg.get("overrides")
     try:
-        if len(ids) < 2:
+        draft = None
+        if msg.get("draft") is not None or msg.get("draft_yaml"):
+            if not msg.get("whatif"):
+                raise HomeAssistantError("A draft needs the what-if mode")
+            raw = msg["draft"] if msg.get("draft") is not None else _yaml_to_config(msg["draft_yaml"])
+            draft = _with_saved_actions(hass, runner.resolve_registry_ids(hass, raw), msg.get("draft_for"))
+        if msg.get("draft_for") and msg["draft_for"] not in ids:
+            raise HomeAssistantError("The draft must belong to one of the chosen automations")
+        if len(ids) + (1 if draft is not None and not msg.get("draft_for") else 0) < 2:
             raise HomeAssistantError("Pick at least two different automations")
+        if len(ids) + (1 if draft is not None and not msg.get("draft_for") else 0) > MULTI_MAX:
+            raise HomeAssistantError(f"At most {MULTI_MAX} automations")
         start, end, tz = runner.period(hass, _period_data(msg))
-        items = []
+        saved = []
         for entity_id in ids:
             raw = runner.raw_automation_config(hass, entity_id)
-            config = runner.prepare(hass, runner.resolve_registry_ids(hass, raw))
-            result = await runner.run(hass, config, start, end, tz)
-            items.append({"id": entity_id, "alias": raw.get("alias"), "config": config, "result": result})
+            saved.append({"id": entity_id, "alias": raw.get("alias"),
+                          "config": runner.prepare(hass, runner.resolve_registry_ids(hass, raw))})
+        if not msg.get("whatif"):
+            items = []
+            for it in saved:
+                result = await runner.run(hass, it["config"], start, end, tz, overrides)
+                items.append({**it, "result": result})
+            connection.send_result(msg["id"], _multi_out(items, tz))
+            return
+
+        after = [dict(it) for it in saved]
+        if draft is not None:
+            draft = runner.prepare(hass, draft)
+            if msg.get("draft_for"):
+                for it in after:
+                    if it["id"] == msg["draft_for"]:
+                        it["config"], it["draft"] = draft, True
+            else:
+                after.append({"id": None, "alias": None, "config": draft, "draft": True})
+        group, notes = await runner.run_group(hass, [it["config"] for it in after], ids, start, end, tz, overrides)
+        for it, result in zip(after, group.results):
+            it["result"] = result
+        out = _multi_out(after, tz)
+        out.update(_group_out(group, tz, notes))
+        if draft is not None:
+            before, _notes = await runner.run_group(hass, [it["config"] for it in saved], ids, start, end, tz, overrides)
+            by_id = {it["id"]: res for it, res in zip(saved, before.results)}
+            out["before"] = {
+                "loops": [lp.as_dict(tz) for lp in before.loops],
+                "automations": [
+                    {"id": it["id"], "summary": by_id[it["id"]].summary(),
+                     "diff": compare(by_id[it["id"]], it["result"])}
+                    if it["id"] in by_id else None
+                    for it in after
+                ],
+            }
     except HomeAssistantError as err:
         _error(connection, msg["id"], err)
         return
-    connection.send_result(
-        msg["id"],
-        {
-            "automations": [
-                {"id": it["id"], "alias": it["alias"], **_full_result(it["result"], it["config"])} for it in items
-            ],
-            "entities": sorted(set().union(*(extract_entities(it["config"]) for it in items))),
-            "controlled": sorted(set().union(*(it["result"].controlled for it in items))),
-            "interactions": interactions(items, tz),
-        },
-    )
+    connection.send_result(msg["id"], out)
+
+
+def _multi_out(items: list[dict[str, Any]], tz) -> dict[str, Any]:
+    return {
+        "automations": [
+            {"id": it["id"], "alias": it["alias"], "draft": bool(it.get("draft")),
+             **_full_result(it["result"], it["config"])}
+            for it in items
+        ],
+        "entities": sorted(set().union(*(extract_entities(it["config"]) for it in items))),
+        "controlled": sorted(set().union(*(it["result"].controlled for it in items))),
+        "interactions": interactions(items, tz),
+    }
+
+
+def _group_out(group, tz, notes: list[str]) -> dict[str, Any]:
+    return {
+        "whatif": True,
+        "loops": [lp.as_dict(tz) for lp in group.loops],
+        "simulated": group.simulated,
+        "notes": notes + (["Too many simulated commands: the simulation stopped early"] if group.truncated else []),
+    }
 
 
 @websocket_api.websocket_command(

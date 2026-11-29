@@ -60,6 +60,65 @@ async def async_get_events(
         return None
 
 
+async def async_get_effects(
+    hass: HomeAssistant, automation_ids: list[str], start: datetime, end: datetime
+) -> set[tuple[str, float]] | None:
+    """(entity_id, last_updated timestamp) of the states written by runs of these automations.
+
+    Each automation run has its own context (fired with `automation_triggered`);
+    the state changes made by its actions carry the same context id.
+    """
+    from homeassistant.components.recorder import get_instance
+
+    wanted = set(automation_ids)
+    if not wanted:
+        return set()
+
+    def _query() -> set[tuple[str, float]]:
+        from sqlalchemy import select
+
+        from homeassistant.components.recorder.db_schema import EventData, Events, EventTypes, States, StatesMeta
+        from homeassistant.components.recorder.util import session_scope
+
+        # only runs inside the window: those are the ones the simulation replays
+        lookback = start.timestamp()
+        stmt = (
+            select(Events.context_id_bin, EventData.shared_data)
+            .join(EventTypes, Events.event_type_id == EventTypes.event_type_id)
+            .outerjoin(EventData, Events.data_id == EventData.data_id)
+            .where(EventTypes.event_type == "automation_triggered")
+            .where(Events.time_fired_ts > lookback)
+            .where(Events.time_fired_ts <= end.timestamp())
+            .limit(MAX_EVENTS)
+        )
+        out: set[tuple[str, float]] = set()
+        with session_scope(hass=hass, read_only=True) as session:
+            contexts = []
+            for ctx_id, raw in session.execute(stmt).all():
+                try:
+                    data = json.loads(raw) if raw else {}
+                except ValueError:
+                    continue
+                if ctx_id and data.get("entity_id") in wanted:
+                    contexts.append(ctx_id)
+            for i in range(0, len(contexts), 500):
+                rows = session.execute(
+                    select(StatesMeta.entity_id, States.last_updated_ts)
+                    .join(StatesMeta, States.metadata_id == StatesMeta.metadata_id)
+                    .where(States.context_id_bin.in_(contexts[i:i + 500]))
+                    .where(States.last_updated_ts > start.timestamp())
+                    .where(States.last_updated_ts <= end.timestamp())
+                ).all()
+                out.update((eid, round(ts, 3)) for eid, ts in rows if eid and not eid.startswith("automation."))
+        return out
+
+    try:
+        return await get_instance(hass).async_add_executor_job(_query)
+    except Exception:  # noqa: BLE001 - schema differences must never break a backtest
+        _LOGGER.debug("Could not read the effects of automations from the recorder", exc_info=True)
+        return None
+
+
 async def async_get_downtime(
     hass: HomeAssistant, start: datetime, end: datetime
 ) -> list[tuple[datetime, datetime]] | None:

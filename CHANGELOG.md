@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-29
+
+### Added
+- **What-if in the Together tab** ([#5](https://github.com/Thonno/ha-automation-backtest/issues/5), requested by @Aaroneisele55): tick *Simulate together* and the chosen automations run in one simulated world. The actions of each run are simulated as it starts, and the commands they send become state changes that every automation sees, so one automation can trigger or block another (in both directions). Their real commands are taken out of the recorded history, using the recorder's context ids, and replaced by the simulated ones.
+- **Feedback loops** are detected: when the same automations keep triggering each other through simulated commands, the chain is stopped after 20 steps and reported with when it started, the entity and how many times it happened.
+- **Try a change in the what-if**: edit one of the automations of the group (or build a new one, which joins the group) and see **before → after** for every automation: runs only before, only after, shifted, and the loops before and after the change. The simulated lanes of the controlled entities can be shown next to the real ones.
+- **Fixed entities**: pin any entity to one value for the whole backtest instead of its recorded history, e.g. a configuration entity like `input_number.threshold` or `input_select.mode`. Conditions and templates see the fixed value; triggers on it don't fire. Available in every tab and as `overrides` in the `run` and `compare` actions and websocket commands.
+- Websocket `automation_backtest/multi`: `whatif`, `draft` / `draft_yaml`, `draft_for`, `overrides`; the what-if response adds `loops`, `simulated`, `notes` and, with a draft, `before`.
+
+### Fixed
+- `now()` and `today_at()` in templates (conditions, template triggers, action data) used UTC instead of Home Assistant's time zone, so time-of-day templates were off by the UTC offset (e.g. one hour in Italy in winter). They now use local time, as in Home Assistant.
+
 ## [1.4.2] - 2026-11-29
 
 ### Changed
@@ -121,7 +133,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.2...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.2...v2.0.0
 [1.4.2]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.1...v1.4.0

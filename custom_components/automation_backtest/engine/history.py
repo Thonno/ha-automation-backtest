@@ -78,6 +78,20 @@ class HistoryStore:
         for snap in snapshots:
             self.add(snap)
 
+    def pin(self, entity_id: str, state: Any, since: datetime) -> None:
+        """Replace the history of `entity_id` with one fixed state, valid since `since`.
+
+        Attributes are kept from the last recorded state (unit, options...).
+        The entity never changes afterwards, so triggers on it do not fire.
+        """
+        last = self._states.get(entity_id, [])
+        attrs = dict(last[-1].attributes) if last else {}
+        self._states[entity_id] = [StateSnapshot(entity_id, str(state), attrs, since, since)]
+        self._times[entity_id] = [since]
+
+    def snapshots(self, entity_id: str) -> list[tuple[datetime, StateSnapshot]]:
+        return list(zip(self._times.get(entity_id, []), self._states.get(entity_id, [])))
+
     @property
     def entity_ids(self) -> list[str]:
         return sorted(self._states)

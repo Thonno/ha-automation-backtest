@@ -129,7 +129,10 @@ class _Stop(Exception):
 class _Timeline:
     """Simulated states of the controlled entities, as an ordered list per entity."""
 
-    def __init__(self, store: HistoryStore, entities: list[str], start: datetime) -> None:
+    def __init__(self, store: HistoryStore, entities: list[str], start: datetime, merged: bool = False) -> None:
+        """merged=False: the simulated lane only (state at start + simulated commands).
+        merged=True (what-if): the recorded changes after start are kept too, so the
+        timeline is the whole simulated world for these entities (last write wins)."""
         self.start = start
         self._times: dict[str, list[datetime]] = {}
         self._snaps: dict[str, list[StateSnapshot]] = {}
@@ -139,6 +142,12 @@ class _Timeline:
             self._times[eid] = [start]
             self._snaps[eid] = [snap or StateSnapshot(eid, "unknown", {}, start, start)]
             self._owner[eid] = [-1]
+            if merged:
+                for when, later in store.snapshots(eid):
+                    if when > start:
+                        self._times[eid].append(when)
+                        self._snaps[eid].append(later)
+                        self._owner[eid].append(-1)
 
     def __contains__(self, entity_id: str) -> bool:
         return entity_id in self._times
@@ -226,13 +235,14 @@ class _RunState:
 
 
 class ActionSimulator:
-    def __init__(self, config: dict[str, Any], store: HistoryStore, start: datetime, end: datetime, tz, sun=None) -> None:
+    def __init__(self, config: dict[str, Any], store: HistoryStore, start: datetime, end: datetime, tz, sun=None,
+                 timeline: "_Timeline | None" = None) -> None:
         self.actions = action_list(config)
         self.mode = str(config.get("mode") or "single")
         self.store, self.start, self.end, self.tz, self.sun = store, start, end, tz, sun
-        self.renderer = TemplateRenderer()
+        self.renderer = TemplateRenderer(tz)
         self.targets = controlled_entities(config)
-        self.timeline = _Timeline(store, self.targets, start)
+        self.timeline = timeline if timeline is not None else _Timeline(store, self.targets, start)
         self._busy_until: datetime | None = None
         self._last_run = -1
 
@@ -667,4 +677,6 @@ def dry_run(
     return sim, out
 
 
-__all__ = ["ActionSimulator", "Step", "controlled_entities", "dry_run", "service_effect"]
+__all__ = ["ActionSimulator", "Step", "Timeline", "controlled_entities", "dry_run", "service_effect"]
+
+Timeline = _Timeline

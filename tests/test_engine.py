@@ -732,3 +732,27 @@ def test_every_ha_condition_is_known():
         _condition_spec("button.is_being_held", {})
     except UnsupportedFeature as err:
         assert "hold timing" in str(err)
+
+
+def test_now_in_templates_is_local_time(make_history):
+    from zoneinfo import ZoneInfo
+
+    history = make_history([
+        ("binary_sensor.x", "2026-11-09 23:00", "off"),
+        ("binary_sensor.x", "2026-11-10 07:10", "on"),  # 08:10 in Rome
+        ("input_select.preset", "2026-11-09 23:00", "Away", {"options": ["Away", "Night", "Comfort", "Eco"]}),
+    ])
+    option = (
+        "{% set t = now().strftime('%H:%M') %}"
+        "{% if t < '07:50' %}Night{% elif t < '09:00' and now().weekday() < 5 %}Comfort"
+        "{% elif t < '09:00' %}Night{% else %}Eco{% endif %}"
+    )
+    config = {
+        "triggers": [{"trigger": "state", "entity_id": "binary_sensor.x", "to": "on"}],
+        "conditions": [{"condition": "template", "value_template": "{{ now().hour == 8 and today_at('08:00') < now() }}"}],
+        "actions": [{"action": "input_select.select_option", "target": {"entity_id": "input_select.preset"},
+                     "data": {"option": option}}],
+    }
+    result = backtest(config, history, ts("2026-11-10 00:00"), ts("2026-11-11 00:00"), ZoneInfo("Europe/Rome"))
+    assert result.runs[0].status == "executed"
+    assert result.runs[0].actions[0].effects == {"input_select.preset": "Comfort"}  # Tuesday 08:10

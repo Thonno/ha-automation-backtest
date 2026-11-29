@@ -46,6 +46,10 @@
         "skip_conditions": {
           "name": "Skip conditions",
           "description": "Condition paths to treat as disabled for this backtest only (as shown in the results, e.g. condition/0 or action/2/if/0). The automation is not changed."
+        },
+        "overrides": {
+          "name": "Fixed entities",
+          "description": "Entities fixed at one value for the whole backtest, instead of their recorded history (entity_id: state). Triggers on them do not fire; conditions and templates see the fixed value."
         }
       }
     },
@@ -80,6 +84,10 @@
         "skip_conditions": {
           "name": "Skip conditions",
           "description": "Condition paths to treat as disabled in both versions for this comparison only."
+        },
+        "overrides": {
+          "name": "Fixed entities",
+          "description": "Entities fixed at one value in both versions (entity_id: state)."
         }
       }
     }

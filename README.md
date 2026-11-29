@@ -78,6 +78,8 @@ You write or tweak an automation and then wait a week to find out whether it wor
 - **Save from the panel**: *Save as new automation* (with a name) or *Save* over the existing one (asks to confirm), through Home Assistant's own automation API. Or *Create / Open in the HA editor* to continue there: the editor opens **pre-filled with your draft**, unsaved, and you save it from there.
 - **Compare A/B**: the saved automation against your draft over the same period. Runs only in A, only in B, and **shifted** runs (same cause, different time, e.g. after changing a `for:`) with the delta.
 - **Together**: backtest 2–6 saved automations on one timeline. Besides the runs of each one, it shows how they touch each other: which one controls an entity that another uses in its triggers or conditions (or turns the other automation on/off), entities controlled by more than one, **chains** in the period (B started right after A's command on its trigger entity, or B was blocked by a condition on an entity A had just set) and **conflicting commands** (another automation sets a shared entity to a different state within 5 minutes; all the hand-overs are one click away).
+- **What-if (Together → Simulate together)**: the chosen automations run in **one simulated world**: what one of them does can trigger or block the others, in both directions. Their real commands are taken out of the history (using the recorder's context ids) and replaced by the simulated ones. Feedback **loops** are stopped and reported. Tick *Try a change* to edit one of them (or build a new one) and see **before → after**: runs that disappear or appear, loops before and after the change.
+- **Fixed entities**: pin any entity to one value for the whole backtest (e.g. `input_number.threshold = 30`, `input_select.mode = Away`) instead of its recorded history. Conditions and templates see the fixed value; triggers on it don't fire. Works in every tab and in the actions (`overrides`).
 - **⋮ → Backtest** in *Settings → Automations* and in the automation editor. From the editor it takes the configuration **as it is on screen, unsaved changes included**.
 - **Restarts are modelled**: no runs while Home Assistant was down, pending `for:` timers dropped, triggers re-attached afterwards, just like the real thing.
 - **Never silently wrong**: anything that can't be replayed faithfully is marked *uncertain* with the reason, or listed as an unsupported trigger. It never guesses.
@@ -132,7 +134,7 @@ The engine has been checked against real runs on a live installation: for every 
 
 - **History depth = your recorder.** Entities excluded from the recorder have no history.
 - **Actions are only dry-run**: nothing is executed. Common services are simulated (on/off/toggle, brightness, covers, locks, climate, `input_*`, counters, timers, media, vacuums); scripts, scenes, `wait_*`, device actions other than on/off and custom services are listed as *not simulated*. Triggers and conditions still see the real history, so an automation that reacts to its own actions is not modelled.
-- **Together** replays each automation on its own: the simulated actions of one are not fed into the triggers of the others. On the real history this rarely matters, because what the automations really did is already recorded; it does matter if you change them.
+- **Together** without *Simulate together* replays each automation on its own on the real history (what they really did is already recorded). With *Simulate together*, actions are simulated as soon as a run starts: a condition inside the actions after a `delay` does not see what the other automations do during that delay. Runs that started before the window keep their real effects. Scripts, scenes and `wait_*` are not simulated, so chains that go through them stop there.
 - `input_datetime` used in a `time` trigger is read at the start of the window.
 - A `for:` uses recorded timestamps; very short values may be affected by how often a device reports.
 - The ⋮ menu entries are added by a small script, because Home Assistant has no official extension point for those menus. It fails silently: if a future release changes the menus, the entry disappears until it is updated and the sidebar panel keeps working.
@@ -190,6 +192,13 @@ data:
   skip_conditions:
     - condition/0
     - action/2/if/0
+
+# Same backtest, with an entity fixed at one value instead of its history
+action: automation_backtest.run
+data:
+  automation: automation.hallway_lights
+  overrides:
+    input_number.lux_threshold: "30"
 ```
 
 The response contains `summary` (triggered / executed / blocked / uncertain), a human-readable `timeline`, the `runs` with the full condition trace and `blocked_by`, `warnings`, `unsupported_triggers` and the `restarts` it found. `compare` adds `only_a`, `only_b` and `shifted`. With `skip_conditions`, `skipped_conditions` lists the paths that were found and disabled.

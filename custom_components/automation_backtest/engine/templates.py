@@ -93,7 +93,8 @@ def _as_timestamp_filter(value: Any, default: Any = _NO_DEFAULT) -> Any:
 class TemplateRenderer:
     """Renders templates for one simulated instant."""
 
-    def __init__(self) -> None:
+    def __init__(self, tz=None) -> None:
+        self._tz = tz  # now()/today_at() are local time in Home Assistant
         self._env = ImmutableSandboxedEnvironment(undefined=StrictUndefined)
         self._env.filters.update(
             {
@@ -120,6 +121,8 @@ class TemplateRenderer:
             except Exception as err:  # noqa: BLE001 - jinja syntax errors
                 raise UnsupportedFeature(f"Template error: {err}") from err
             self._cache[template] = compiled
+        if self._tz is not None and now.tzinfo is not None:
+            now = now.astimezone(self._tz)
 
         def state_attr(entity_id: str, name: str) -> Any:
             snap = states.get(entity_id)
