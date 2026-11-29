@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-11-29
+
+### Fixed
+- What-if: a loop was described by repeating the whole chain of automations; it now shows the cycle once (A → B → C → A).
+
+
 ## [2.0.1] - 2026-11-29
 
 ### Fixed
@@ -139,7 +145,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.2...v2.0.0
 [1.4.2]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.1...v1.4.2

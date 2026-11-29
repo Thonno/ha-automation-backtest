@@ -1079,8 +1079,7 @@ ${this._chartBar()}
     const items = m.loops
       .map((lp) => {
         const ms = Date.parse(lp.time);
-        const names = lp.chain.map((i) => this._mName(i));
-        const chain = names.filter((n, k) => k === 0 || n !== names[k - 1]).join(" → ");
+        const chain = this._loopCycle(lp.chain).map((i) => this._mName(i)).join(" → ");
         const txt = this._fill(t.loopTxt, {
           chain, t: this._fmtFull(ms), e: this._hass.states[lp.entity]?.attributes?.friendly_name || lp.entity || "?", n: 20,
         });
@@ -1088,6 +1087,15 @@ ${this._chartBar()}
       })
       .join("");
     return `<div class="card inter loops"><h3>⟳ ${esc(t.loopsHead)}</h3><ul class="mlist">${items}</ul>${before}</div>`;
+  }
+
+  // [0,1,2,0,1,2,0] → [0,1,2,0]: the repeating cycle once, back to where it started
+  _loopCycle(chain) {
+    const seq = chain.filter((x, k) => k === 0 || x !== chain[k - 1]);
+    for (let k = 1; k < seq.length; k++) {
+      if (seq.every((x, i) => x === seq[i % k])) return seq.slice(0, k).concat(seq[0]);
+    }
+    return seq;
   }
 
   _changesCard(m) {
