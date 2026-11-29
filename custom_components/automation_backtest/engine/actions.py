@@ -103,6 +103,7 @@ class Step:
     detail: str = ""
     entities: list[str] = field(default_factory=list)
     skip: str | None = None  # path of the condition that decided this step, for "skip it"
+    effects: dict[str, str] = field(default_factory=dict)  # entity -> simulated new state
 
     def as_dict(self, tz) -> dict[str, Any]:
         out = {
@@ -116,6 +117,8 @@ class Step:
         }
         if self.skip:
             out["skip"] = self.skip
+        if self.effects:
+            out["effects"] = dict(self.effects)
         return out
 
 
@@ -466,7 +469,7 @@ class ActionSimulator:
             msg = data.get("message") if isinstance(data, dict) else None
             self._add(rs, path, "service", label, DONE, f"\"{str(msg)[:120]}\"" if msg else "no entity state to change")
             return
-        changed, failed = [], []
+        changed, failed, effects = [], [], {}
         for eid in targets:
             if eid not in self.timeline:
                 failed.append(eid)
@@ -478,13 +481,14 @@ class ActionSimulator:
                 continue
             state, attrs = effect
             self.timeline.set(eid, rs.now, state, attrs, rs.run_id)
+            effects[eid] = state
             info = _attr_summary(self.timeline.at(eid, rs.now))
             changed.append(f"{eid} → {state}" + (f" ({info})" if info else ""))
         if failed and not changed:
             self._add(rs, path, "service", label, NOT_SIMULATED, "effect not simulated", entities=targets)
         else:
             detail = ", ".join(changed) + (f"; not simulated: {', '.join(failed)}" if failed else "")
-            self._add(rs, path, "service", label, DONE, detail, entities=targets)
+            self._add(rs, path, "service", label, DONE, detail, entities=targets, effects=effects)
 
     def _device(self, raw: dict, rs: _RunState, path: str, alias: str | None) -> None:
         kind = str(raw.get("type") or "")

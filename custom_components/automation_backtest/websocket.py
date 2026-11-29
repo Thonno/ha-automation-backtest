@@ -3,6 +3,7 @@
 automation_backtest/config   -> the automation's trigger/condition config as YAML
 automation_backtest/run      -> full backtest (runs + traces + entities + thresholds)
 automation_backtest/compare  -> A vs B, with the runs of both for the chart
+automation_backtest/multi    -> several saved automations on one timeline + how they interact
 automation_backtest/to_yaml  -> editor config (unsaved draft) -> editable YAML
 automation_backtest/from_yaml -> YAML -> triggers/conditions objects (visual editor)
 YAML is parsed server-side so the panel needs no YAML library.
@@ -30,9 +31,10 @@ from .const import (
     DEFAULT_DAYS,
     DOMAIN,
     MAX_DAYS,
+    MULTI_MAX,
     PANEL_MAX_RUNS,
 )
-from .engine import apply_skips, compare, extract_entities, extract_thresholds
+from .engine import apply_skips, compare, extract_entities, extract_thresholds, interactions
 
 _REGISTERED = f"{DOMAIN}_ws_registered"
 _EDITABLE_KEYS = ("triggers", "trigger", "conditions", "condition", "actions", "action")
@@ -53,6 +55,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_config)
     websocket_api.async_register_command(hass, ws_run)
     websocket_api.async_register_command(hass, ws_compare)
+    websocket_api.async_register_command(hass, ws_multi)
     websocket_api.async_register_command(hass, ws_to_yaml)
     websocket_api.async_register_command(hass, ws_from_yaml)
     hass.data[_REGISTERED] = True
@@ -216,6 +219,44 @@ async def ws_compare(hass: HomeAssistant, connection, msg: dict[str, Any]) -> No
             "entities": sorted(extract_entities(merged)),
             "thresholds": extract_thresholds(merged),
             "skipped_conditions": sorted(set(skipped_a) | set(skipped_b)),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/multi",
+        vol.Required("automations"): vol.All([str], vol.Length(min=2, max=MULTI_MAX)),
+        **_PERIOD,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_multi(hass: HomeAssistant, connection, msg: dict[str, Any]) -> None:
+    """Each automation replayed on its own, then read side by side."""
+    ids = list(dict.fromkeys(msg["automations"]))
+    try:
+        if len(ids) < 2:
+            raise HomeAssistantError("Pick at least two different automations")
+        start, end, tz = runner.period(hass, _period_data(msg))
+        items = []
+        for entity_id in ids:
+            raw = runner.raw_automation_config(hass, entity_id)
+            config = runner.prepare(hass, runner.resolve_registry_ids(hass, raw))
+            result = await runner.run(hass, config, start, end, tz)
+            items.append({"id": entity_id, "alias": raw.get("alias"), "config": config, "result": result})
+    except HomeAssistantError as err:
+        _error(connection, msg["id"], err)
+        return
+    connection.send_result(
+        msg["id"],
+        {
+            "automations": [
+                {"id": it["id"], "alias": it["alias"], **_full_result(it["result"], it["config"])} for it in items
+            ],
+            "entities": sorted(set().union(*(extract_entities(it["config"]) for it in items))),
+            "controlled": sorted(set().union(*(it["result"].controlled for it in items))),
+            "interactions": interactions(items, tz),
         },
     )
 

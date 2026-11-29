@@ -77,6 +77,7 @@ You write or tweak an automation and then wait a week to find out whether it wor
 - **New automations**: *＋ New automation (draft)* lets you build and backtest something that doesn't exist yet, actions included.
 - **Save from the panel**: *Save as new automation* (with a name) or *Save* over the existing one (asks to confirm), through Home Assistant's own automation API. Or *Create / Open in the HA editor* to continue there: the editor opens **pre-filled with your draft**, unsaved, and you save it from there.
 - **Compare A/B**: the saved automation against your draft over the same period. Runs only in A, only in B, and **shifted** runs (same cause, different time, e.g. after changing a `for:`) with the delta.
+- **Together**: backtest 2–6 saved automations on one timeline. Besides the runs of each one, it shows how they touch each other: which one controls an entity that another uses in its triggers or conditions (or turns the other automation on/off), entities controlled by more than one, **chains** in the period (B started right after A's command on its trigger entity, or B was blocked by a condition on an entity A had just set) and **overrides** (B commands a shared entity to a different state after A, flagged when within 5 minutes).
 - **⋮ → Backtest** in *Settings → Automations* and in the automation editor. From the editor it takes the configuration **as it is on screen, unsaved changes included**.
 - **Restarts are modelled**: no runs while Home Assistant was down, pending `for:` timers dropped, triggers re-attached afterwards, just like the real thing.
 - **Never silently wrong**: anything that can't be replayed faithfully is marked *uncertain* with the reason, or listed as an unsupported trigger. It never guesses.
@@ -131,6 +132,7 @@ The engine has been checked against real runs on a live installation: for every 
 
 - **History depth = your recorder.** Entities excluded from the recorder have no history.
 - **Actions are only dry-run**: nothing is executed. Common services are simulated (on/off/toggle, brightness, covers, locks, climate, `input_*`, counters, timers, media, vacuums); scripts, scenes, `wait_*`, device actions other than on/off and custom services are listed as *not simulated*. Triggers and conditions still see the real history, so an automation that reacts to its own actions is not modelled.
+- **Together** replays each automation on its own: the simulated actions of one are not fed into the triggers of the others. On the real history this rarely matters, because what the automations really did is already recorded; it does matter if you change them.
 - `input_datetime` used in a `time` trigger is read at the start of the window.
 - A `for:` uses recorded timestamps; very short values may be affected by how often a device reports.
 - The ⋮ menu entries are added by a small script, because Home Assistant has no official extension point for those menus. It fails silently: if a future release changes the menus, the entry disappears until it is updated and the sidebar panel keeps working.

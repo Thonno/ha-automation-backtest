@@ -23,6 +23,29 @@ const STR = {
     running: "Replaying history…",
     tabRun: "Backtest",
     tabCompare: "Compare",
+    tabMulti: "Together",
+    runMulti: "Run together",
+    multiRunning: "Replaying the automations…",
+    multiHint: "Pick 2–6 saved automations. Each one is replayed on the real history, then they are shown on one timeline with how they touch each other.",
+    multiSimNote: "Each automation is replayed on its own: the simulated actions of one are not fed into the others (the real history already holds what really happened).",
+    multiAdd: "Add automation…",
+    multiNeedTwo: "Pick at least two automations.",
+    multiMax: "At most {n} automations.",
+    remove: "Remove",
+    interactions: "Interactions",
+    links: "Links in the configuration",
+    linkKind: { trigger: "controls an entity in the triggers of", condition: "controls an entity in the conditions of", automation: "turns on/off or triggers" },
+    noLinks: "No links: none of them controls what another one watches.",
+    sharedHead: "Controlled by more than one",
+    chainsHead: "Chains in this period",
+    chainTriggered: "started {d} after {a} set {e} → {s}",
+    chainBlocked: "blocked: {e} was last set to {s} by {a}",
+    overridesHead: "Overrides on shared entities",
+    overrideTxt: "set {e} → {s}, {d} after {a} set {s0}",
+    closeTag: "within 5 min",
+    noChains: "No chains or overrides in this period.",
+    moreItems: "+{n} more",
+    allAutomations: "All",
     editYaml: "Try a change (draft)",
     resetYaml: "Reset to saved",
     visual: "Visual",
@@ -120,6 +143,29 @@ const STR = {
     running: "Rigioco lo storico…",
     tabRun: "Backtest",
     tabCompare: "Confronta",
+    tabMulti: "Insieme",
+    runMulti: "Esegui insieme",
+    multiRunning: "Rigioco le automazioni…",
+    multiHint: "Scegli da 2 a 6 automazioni salvate. Ognuna viene rigiocata sullo storico reale, poi sono mostrate su un'unica timeline con i punti in cui si toccano.",
+    multiSimNote: "Ogni automazione è rigiocata da sola: le azioni simulate di una non entrano nelle altre (lo storico reale contiene già quello che è successo davvero).",
+    multiAdd: "Aggiungi automazione…",
+    multiNeedTwo: "Scegli almeno due automazioni.",
+    multiMax: "Al massimo {n} automazioni.",
+    remove: "Rimuovi",
+    interactions: "Interazioni",
+    links: "Collegamenti nella configurazione",
+    linkKind: { trigger: "comanda un'entità nei trigger di", condition: "comanda un'entità nelle condizioni di", automation: "accende/spegne o avvia" },
+    noLinks: "Nessun collegamento: nessuna comanda ciò che un'altra osserva.",
+    sharedHead: "Comandate da più di una",
+    chainsHead: "Catene nel periodo",
+    chainTriggered: "partita {d} dopo che {a} ha messo {e} → {s}",
+    chainBlocked: "bloccata: {e} era stato messo a {s} da {a}",
+    overridesHead: "Comandi sovrapposti sulle entità condivise",
+    overrideTxt: "ha messo {e} → {s}, {d} dopo che {a} l'aveva messo a {s0}",
+    closeTag: "entro 5 min",
+    noChains: "Nessuna catena o sovrapposizione in questo periodo.",
+    moreItems: "+ altre {n}",
+    allAutomations: "Tutte",
     editYaml: "Prova una modifica (bozza)",
     resetYaml: "Ripristina salvata",
     visual: "Visuale",
@@ -244,6 +290,7 @@ const PERIODS = [1, 3, 7, 14];
 const LIST_PAGE = 200;
 const MAX_ENTITY_LANES = 8;
 const MAX_CONTROLLED_LANES = 6;
+const MULTI_MAX = 6;
 const STEP_ICON = { done: "✓", not_simulated: "?", skipped: "–", stopped: "■" };
 
 function findDeep(root, selector, depth = 0) {
@@ -311,6 +358,10 @@ class AutomationBacktestPanel extends HTMLElement {
       listLimit: LIST_PAGE,
       actView: "both", // real | sim | both (controlled-entity lanes)
       skips: [], // [{path, label}] conditions disabled for the backtest only
+      multi: [], // automation entity_ids of the "Together" tab
+      multiRes: null,
+      mSel: null, // {a, idx}: selected run in the "Together" tab
+      mFilter: null, // index of the automation shown in the list, null = all
     };
     this._drag = null;
   }
@@ -522,14 +573,15 @@ class AutomationBacktestPanel extends HTMLElement {
         </div>` : ""}
       </div>
       <div class="field actions">
-        <button class="primary go" ${s.loading ? "disabled" : ""}>${esc(s.tab === "run" ? t.run : t.compare)}</button>
+        <button class="primary go" ${s.loading ? "disabled" : ""}>${esc(s.tab === "run" ? t.run : s.tab === "compare" ? t.compare : t.runMulti)}</button>
       </div>`;
   }
 
   _renderTabs() {
     const t = this._t;
-    this._tabs.innerHTML = ["run", "compare"]
-      .map((k) => `<button data-tab="${k}" class="${this._s.tab === k ? "on" : ""}">${esc(k === "run" ? t.tabRun : t.tabCompare)}</button>`)
+    const label = { run: t.tabRun, compare: t.tabCompare, multi: t.tabMulti };
+    this._tabs.innerHTML = ["run", "compare", "multi"]
+      .map((k) => `<button data-tab="${k}" class="${this._s.tab === k ? "on" : ""}">${esc(label[k])}</button>`)
       .join("");
   }
 
@@ -538,8 +590,8 @@ class AutomationBacktestPanel extends HTMLElement {
     const t = this._t;
     let html = "";
     if (s.error) html += `<div class="banner error">${esc(s.error)}</div>`;
-    html += s.tab === "run" ? this._runTab() : this._compareTab();
-    if (s.loading) html += `<div class="loading"><span class="spinner"></span>${esc(s.tab === "run" ? t.running : t.comparing)}</div>`;
+    html += s.tab === "run" ? this._runTab() : s.tab === "compare" ? this._compareTab() : this._multiTab();
+    if (s.loading) html += `<div class="loading"><span class="spinner"></span>${esc(s.tab === "run" ? t.running : s.tab === "compare" ? t.comparing : t.multiRunning)}</div>`;
     this._body.innerHTML = html;
     this._mountEditor();
     this._renderChartOnly();
@@ -682,9 +734,9 @@ ${this._chartBar()}
       ${rows.length > page.length ? `<button class="flat more">${esc(t.showMore)} (${page.length} ${esc(t.of)} ${rows.length})</button>` : ""}`;
   }
 
-  _detail(r) {
+  _detail(r, selected = this._s.selected, head = "") {
     const t = this._t;
-    const run = r.runs[this._s.selected];
+    const run = r.runs[selected];
     if (!run) return `<div class="empty">${esc(t.pickRun)}</div>`;
     const ms = Date.parse(run.time);
     const key = run.blocked_by?.path || run.uncertain_because?.path;
@@ -705,7 +757,7 @@ ${this._chartBar()}
         <div><div class="det-status">${esc(t.status[run.status])}</div>
         <div class="muted">${esc(this._fmtFull(ms))}</div></div>
         <button class="flat centre" data-ms="${ms}">${esc(t.centre)}</button>
-      </div>
+      </div>${head}
       <h3>${esc(t.trigger)}</h3>
       <p><code>${esc(run.trigger.platform)}</code> · id <code>${esc(run.trigger.id)}</code><br>${esc(run.trigger.description)}</p>
       ${run.blocked_by ? `<p class="reason blocked"><b>${esc(t.blockedBy)}</b> ${esc(run.blocked_by.condition)} — ${esc(run.blocked_by.detail)}</p>` : ""}
@@ -716,6 +768,7 @@ ${this._chartBar()}
 
   _skipBtn(path, label) {
     const t = this._t;
+    if (this._s.tab === "multi") return "";
     return `<button class="flat skip" data-skip="${esc(path)}" data-label="${esc(label)}" title="${esc(t.skipTitle)}">${esc(t.skip)}</button>`;
   }
 
@@ -812,6 +865,137 @@ ${this._chartBar()}
     return html;
   }
 
+  // --- "Together": several automations on one timeline -------------------------
+
+  _mName(i) {
+    const a = this._s.multiRes?.automations[i];
+    if (!a) return "";
+    return a.alias || this._hass.states[a.id]?.attributes?.friendly_name || a.id;
+  }
+
+  _mColor(i) {
+    return PALETTE[i % PALETTE.length];
+  }
+
+  _mTag(i) {
+    return `<span class="mtag" style="--mc:${this._mColor(i)}">${esc(this._mName(i))}</span>`;
+  }
+
+  _dur(sec) {
+    const a = Math.abs(sec);
+    return a >= 3600 ? `${Math.floor(a / 3600)} h ${Math.round((a % 3600) / 60)} min` : a >= 60 ? `${Math.round(a / 60)} min` : `${a} s`;
+  }
+
+  _fill(text, map) {
+    return text.replace(/\{(\w+)\}/g, (_m, k) => map[k] ?? "");
+  }
+
+  _multiTab() {
+    const t = this._t;
+    const s = this._s;
+    const autos = this._automations();
+    const q = s.filter.toLowerCase();
+    const byId = Object.fromEntries(autos.map((a) => [a.id, a]));
+    const chosen = s.multi
+      .map((id) => `<span class="mchip">${esc(byId[id]?.name || id)}<button class="flat" data-mremove="${esc(id)}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">✕</button></span>`)
+      .join("");
+    const free = autos.filter((a) => !s.multi.includes(a.id) && (!q || a.name.toLowerCase().includes(q) || a.id.includes(q)));
+    const add = s.multi.length < MULTI_MAX
+      ? `<select class="madd"><option value="">${esc(t.multiAdd)}</option>${free
+          .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.state === "off" ? " (off)" : ""}</option>`)
+          .join("")}</select>`
+      : `<span class="muted">${esc(this._fill(t.multiMax, { n: MULTI_MAX }))}</span>`;
+    let html = `<div class="card mpick"><p class="muted hint-p">${esc(t.multiHint)}</p><div class="mchips">${chosen}${add}</div></div>`;
+    const m = s.multiRes;
+    if (!m) return html;
+
+    // one chip per automation, also a filter for the list
+    html += `<div class="chips"><button class="chip${s.mFilter === null ? " on" : ""}" data-mfilter="">${esc(t.allAutomations)}</button>${m.automations
+      .map((a, i) => `<button class="chip mchipres${s.mFilter === i ? " on" : ""}" data-mfilter="${i}" style="--mc:${this._mColor(i)}">${esc(this._mName(i))}
+        <b>${a.summary.executed}</b>${ICON.executed} <b>${a.summary.blocked}</b>${ICON.blocked}${a.summary.uncertain ? ` <b>${a.summary.uncertain}</b>${ICON.uncertain}` : ""}</button>`)
+      .join("")}</div>`;
+    html += m.automations
+      .map((a, i) => this._notices({
+        ...a,
+        warnings: (a.warnings || []).map((w) => `${this._mName(i)}: ${w}`),
+        unsupported_triggers: (a.unsupported_triggers || []).map((u) => ({ ...u, reason: `${this._mName(i)}: ${u.reason}` })),
+      }))
+      .join("");
+    html += this._interactionsCard(m.interactions);
+    html += `<div class="card chart-card">
+${this._chartBar()}
+      <div class="chart"></div></div>`;
+
+    const rows = m.automations
+      .flatMap((a, i) => a.runs.map((run, idx) => ({ run, a: i, idx, ms: Date.parse(run.time) })))
+      .filter((x) => s.mFilter === null || x.a === s.mFilter)
+      .filter((x) => !s.view || (x.ms >= s.view[0] && x.ms <= s.view[1]))
+      .sort((x, y) => x.ms - y.ms || x.a - y.a);
+    const page = rows.slice(0, s.listLimit);
+    const list = rows.length
+      ? `<table><tbody>${page
+          .map(({ run, a, idx, ms }) => `<tr data-mrun="${a}:${idx}" class="${s.mSel?.a === a && s.mSel?.idx === idx ? "sel" : ""}">
+            <td><span class="dot ${run.status}" title="${esc(t.status[run.status])}">${ICON[run.status]}</span></td>
+            <td class="time">${esc(this._fmtFull(ms))}</td>
+            <td class="desc">${this._mTag(a)} ${esc(run.trigger.description)}${run.status !== "executed" ? `<div class="why">${esc(this._reason(run))}</div>` : ""}</td>
+          </tr>`)
+          .join("")}</tbody></table>
+        ${rows.length > page.length ? `<button class="flat more">${esc(t.showMore)} (${page.length} ${esc(t.of)} ${rows.length})</button>` : ""}`
+      : `<div class="empty">${esc(t.nothingInView)}</div>`;
+    const sel = s.mSel && m.automations[s.mSel.a];
+    const detail = sel ? this._detail(sel, s.mSel.idx, `<p>${this._mTag(s.mSel.a)}</p>`) : `<div class="empty">${esc(t.pickRun)}</div>`;
+    html += `<div class="split"><div class="card list">${list}</div><div class="card detail">${detail}</div></div>`;
+    return html;
+  }
+
+  _interactionsCard(x) {
+    const t = this._t;
+    const tag = (i) => this._mTag(i);
+    const ent = (e) => `<code>${esc(this._hass.states[e]?.attributes?.friendly_name || e)}</code>`;
+    const links = x.links.length
+      ? `<ul class="mlist">${x.links
+          .map((l) => `<li>${tag(l.from)} <span class="muted">${esc(t.linkKind[l.kind] || l.kind)}</span> ${tag(l.to)}: ${l.entities.map(ent).join(", ")}</li>`)
+          .join("")}</ul>`
+      : `<p class="muted">${esc(t.noLinks)}</p>`;
+    const shared = Object.keys(x.shared).length
+      ? `<h4>${esc(t.sharedHead)}</h4><ul class="mlist">${Object.entries(x.shared)
+          .map(([e, owners]) => `<li>${ent(e)}: ${owners.map(tag).join(" ")}</li>`)
+          .join("")}</ul>`
+      : "";
+    const when = (iso, run, a) => {
+      const ms = Date.parse(iso);
+      return `<button class="flat jump" data-mrun="${a}:${run}" data-ms="${ms}">${esc(this._fmtFull(ms))}</button>`;
+    };
+    const more = (shown, total) => (total > shown ? `<li class="muted">${esc(this._fill(t.moreItems, { n: total - shown }))}</li>` : "");
+    const chains = x.chains.length
+      ? `<h4>${esc(t.chainsHead)}</h4><ul class="mlist">${x.chains
+          .map((c) => {
+            const d = Math.round((Date.parse(c.time) - Date.parse(c.cause)) / 1000);
+            const txt = this._fill(c.kind === "blocked" ? t.chainBlocked : t.chainTriggered, {
+              d: this._dur(d), a: this._mName(c.from), e: this._hass.states[c.entity]?.attributes?.friendly_name || c.entity, s: c.state,
+            });
+            return `<li><span class="dot ${c.status}">${ICON[c.status] || "?"}</span> ${when(c.time, c.run, c.to)} ${tag(c.to)} <span class="muted">${esc(txt)}</span></li>`;
+          })
+          .join("")}${more(x.chains.length, x.counts.chains)}</ul>`
+      : "";
+    const overrides = x.overrides.length
+      ? `<h4>${esc(t.overridesHead)}</h4><ul class="mlist">${x.overrides
+          .map((o) => {
+            const ms = Date.parse(o.time);
+            const txt = this._fill(t.overrideTxt, {
+              e: this._hass.states[o.entity]?.attributes?.friendly_name || o.entity, s: o.state,
+              d: this._dur(o.delta_seconds), a: this._mName(o.first), s0: o.first_state,
+            });
+            return `<li><button class="flat centre" data-ms="${ms}">${esc(this._fmtFull(ms))}</button> ${tag(o.then)} <span class="muted">${esc(txt)}</span>${o.close ? ` <span class="badge warn">${esc(t.closeTag)}</span>` : ""}</li>`;
+          })
+          .join("")}${more(x.overrides.length, x.counts.overrides)}</ul>`
+      : "";
+    const none = !chains && !overrides ? `<p class="muted">${esc(t.noChains)}</p>` : "";
+    return `<div class="card inter"><h3>${esc(t.interactions)}</h3>
+      <h4>${esc(t.links)}</h4>${links}${shared}${chains}${overrides}${none}
+      <p class="muted hint-p">${esc(t.multiSimNote)}</p></div>`;
+  }
+
   // --- chart -----------------------------------------------------------------
 
   _chartBar() {
@@ -861,6 +1045,17 @@ ${this._chartBar()}
         thresholds: s.cmp.thresholds,
         restarts: s.cmp.a.restarts || [],
       };
+    } else if (s.tab === "multi" && s.multiRes) {
+      const m = s.multiRes;
+      data = {
+        period: m.automations[0].period,
+        lanes: m.automations.map((a, i) => ({ label: this._mName(i), runs: a.runs, key: `m${i}`, color: this._mColor(i) })),
+        entities: m.entities,
+        thresholds: m.automations.flatMap((a) => a.thresholds || []),
+        restarts: m.automations[0].restarts || [],
+        controlled: m.controlled || [],
+        simulated: {},
+      };
     } else {
       host.innerHTML = "";
       return;
@@ -888,24 +1083,28 @@ ${this._chartBar()}
       const h = 28;
       const cy = y + h / 2;
       laneTops.push(y);
-      parts.push(`<text x="${left - 8}" y="${cy + 4}" class="lbl" text-anchor="end">${esc(lane.label)}</text>`);
+      const mi = lane.key.startsWith("m") ? Number(lane.key.slice(1)) : -1;
+      const max = this._narrow ? 12 : 24;
+      const laneLabel = lane.label.length > max ? lane.label.slice(0, max - 1) + "…" : lane.label;
+      const fill = lane.color ? ` style="fill:${lane.color}"` : "";
+      parts.push(`<text x="${left - 8}" y="${cy + 4}" class="lbl"${fill} text-anchor="end"><title>${esc(lane.label)}</title>${esc(laneLabel)}</text>`);
       parts.push(`<line x1="${left}" x2="${left + plotW}" y1="${cy}" y2="${cy}" class="laneline"/>`);
       lane.runs.forEach((run, idx) => {
         const ms = Date.parse(run.time);
         if (ms < t0 || ms > t1) return;
         if (s.statusFilter && lane.key === "run" && run.status !== s.statusFilter) return;
         const cx = x(ms);
-        const sel = lane.key === "run" && idx === s.selected;
+        const sel = (lane.key === "run" && idx === s.selected) || (mi >= 0 && s.mSel?.a === mi && s.mSel?.idx === idx);
         const hl = lane.highlight?.has(ms);
         const tip = `${t.status[run.status]} · ${this._fmtFull(ms)}\n${run.trigger.description}${this._reason(run) ? "\n" + this._reason(run) : ""}`;
         const cls = `mk ${run.status}${sel ? " sel" : ""}`;
-        const data = lane.key === "run" ? ` data-run="${idx}"` : "";
+        const data = lane.key === "run" ? ` data-run="${idx}"` : mi >= 0 ? ` data-mrun="${mi}:${idx}"` : "";
         let shape;
         if (run.status === "executed") shape = `<circle cx="${cx}" cy="${cy}" r="5.5" class="${cls}"${data}/>`;
         else if (run.status === "blocked") shape = `<rect x="${cx - 5}" y="${cy - 5}" width="10" height="10" class="${cls}"${data}/>`;
         else shape = `<path d="M${cx} ${cy - 6}L${cx + 6} ${cy}L${cx} ${cy + 6}L${cx - 6} ${cy}Z" class="${cls}"${data}/>`;
         if (hl) parts.push(`<circle cx="${cx}" cy="${cy}" r="9.5" class="ring ${lane.key}"/>`);
-        const hit = lane.key === "run" ? `<circle cx="${cx}" cy="${cy}" r="13" class="hit"${data}/>` : "";
+        const hit = data ? `<circle cx="${cx}" cy="${cy}" r="13" class="hit"${data}/>` : "";
         parts.push(`<g>${shape}${hit}<title>${esc(tip)}</title></g>`);
       });
       y += h + 4;
@@ -1016,7 +1215,9 @@ ${this._chartBar()}
 
     // selected run cursor
     let cursor = "";
-    const selRun = this._s.tab === "run" && this._s.result?.runs[this._s.selected];
+    const selRun = this._s.tab === "run"
+      ? this._s.result?.runs[this._s.selected]
+      : this._s.tab === "multi" && this._s.mSel ? this._s.multiRes?.automations[this._s.mSel.a]?.runs[this._s.mSel.idx] : null;
     if (selRun) {
       const ms = Date.parse(selRun.time);
       if (ms >= t0 && ms <= t1) cursor = `<line x1="${x(ms)}" x2="${x(ms)}" y1="4" y2="${bottom}" class="cursor"/>`;
@@ -1196,7 +1397,7 @@ ${this._chartBar()}
   // --- events ------------------------------------------------------------------
 
   _onClick(e) {
-    const el = e.target.closest("button, [data-run], .mk");
+    const el = e.target.closest("button, [data-run], [data-mrun], .mk");
     if (!el) return;
     const s = this._s;
     if (el.dataset.days) {
@@ -1216,9 +1417,26 @@ ${this._chartBar()}
       s.view = null;
       s.error = "";
       if (s.tab === "compare" && s.automation && s.automation !== NEW) s.editing = true;
+      if (s.tab === "multi" && !s.multi.length && s.automation && s.automation !== NEW) s.multi = [s.automation];
       this._renderAll();
     } else if (el.classList.contains("go")) {
-      s.tab === "run" ? this._runBacktest() : this._runCompare();
+      s.tab === "run" ? this._runBacktest() : s.tab === "compare" ? this._runCompare() : this._runMulti();
+    } else if (el.dataset.mremove) {
+      s.multi = s.multi.filter((id) => id !== el.dataset.mremove);
+      this._renderBody();
+    } else if (el.dataset.mfilter !== undefined) {
+      s.mFilter = el.dataset.mfilter === "" ? null : Number(el.dataset.mfilter);
+      s.listLimit = LIST_PAGE;
+      this._renderBody();
+    } else if (el.dataset.mrun !== undefined) {
+      const [a, idx] = el.dataset.mrun.split(":").map(Number);
+      s.mSel = { a, idx };
+      if (el.dataset.ms) {
+        const ms = Number(el.dataset.ms);
+        s.view = this._clampView([ms - 3600e3, ms + 3600e3]);
+      }
+      this._renderBody();
+      this.shadowRoot.querySelector(".detail")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     } else if (el.dataset.skip) {
       if (!s.skips.some((k) => k.path === el.dataset.skip)) s.skips.push({ path: el.dataset.skip, label: el.dataset.label || "" });
       s.tab === "run" ? this._runBacktest() : this._runCompare();
@@ -1314,6 +1532,9 @@ ${this._chartBar()}
       }
       this._renderAll();
       if (s.automation && s.automation !== NEW) this._loadSaved();
+    } else if (el.classList.contains("madd")) {
+      if (el.value && !s.multi.includes(el.value) && s.multi.length < MULTI_MAX) s.multi.push(el.value);
+      this._renderBody();
     } else if (el.classList.contains("start")) {
       s.start = el.value;
     } else if (el.classList.contains("end")) {
@@ -1775,6 +1996,39 @@ ${this._chartBar()}
     this._renderControls();
     this._renderBody();
   }
+  async _runMulti() {
+    const s = this._s;
+    const t = this._t;
+    if (s.multi.length < 2) {
+      s.error = t.multiNeedTwo;
+      this._renderBody();
+      return;
+    }
+    s.loading = true;
+    s.error = "";
+    s.view = null;
+    s.mSel = null;
+    s.mFilter = null;
+    s.listLimit = LIST_PAGE;
+    this._renderControls();
+    this._renderBody();
+    try {
+      const res = await this._ws({ type: "automation_backtest/multi", automations: s.multi, ...this._periodMsg() });
+      const controlled = (res.controlled || []).slice(0, MAX_CONTROLLED_LANES);
+      s.history = await this._loadHistory(
+        res.entities.filter((e) => !controlled.includes(e)).slice(0, MAX_ENTITY_LANES).concat(controlled),
+        res.automations[0].period
+      );
+      s.multiRes = res;
+      const first = res.interactions.chains[0];
+      if (first) s.mSel = { a: first.to, idx: first.run };
+    } catch (err) {
+      s.error = err?.message || String(err);
+    }
+    s.loading = false;
+    this._renderControls();
+    this._renderBody();
+  }
 }
 
 const STYLE = `
@@ -1831,7 +2085,7 @@ button.primary{border:0;border-radius:16px;padding:11px 20px;font:inherit;font-w
   background:linear-gradient(90deg,var(--acc),var(--acc2));color:#2b1904;box-shadow:0 6px 18px rgba(246,162,58,.25)}
 button.primary[disabled]{opacity:.5;cursor:default}
 button.flat{background:none;border:0;color:var(--acct);font:inherit;font-weight:700;font-size:13px;cursor:pointer;padding:6px 8px}
-.tabs{display:flex;gap:8px;margin:2px 0 14px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 14px}
 .tabs button,.chip{border:var(--bd);background:var(--tile);color:rgba(var(--fgr),.88);border-radius:99px;padding:7px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
 .tabs button.on,.chip.on{background:var(--accbg);border:var(--accbd);color:var(--acct)}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
@@ -1844,6 +2098,18 @@ button.flat{background:none;border:0;color:var(--acct);font:inherit;font-weight:
 .banner.warn{background:var(--accbg);border:var(--accbd)}
 .badge.warn{display:inline-block;background:var(--accbg);border:var(--accbd);color:var(--acct);border-radius:99px;padding:4px 11px;font-size:12px;font-weight:700;margin-bottom:8px}
 .row{display:flex;gap:12px;align-items:center;margin-top:8px}
+.mchips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.mchip{display:inline-flex;align-items:center;gap:2px;border:var(--bd);background:var(--tile);border-radius:99px;padding:3px 4px 3px 12px;font-size:13px;font-weight:600;max-width:100%;min-width:0}
+.mchip button.flat{padding:2px 8px;font-size:12px}
+.mchips select{flex:1;min-width:160px;max-width:100%}
+.chip.mchipres{border-left:4px solid var(--mc)}
+.mtag{display:inline-block;max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;font-size:11px;font-weight:700;padding:1px 8px;border-radius:99px;color:var(--mc);border:1px solid var(--mc)}
+.inter h4{margin:12px 0 4px;font-size:13px}
+.mlist{list-style:none;padding:0;margin:0;font-size:13px}
+.mlist li{padding:4px 0;line-height:1.6;overflow-wrap:anywhere}
+.mlist .dot{vertical-align:middle}
+.mlist button.flat{padding:0 4px}
+.mlist .badge.warn{margin:0;padding:1px 8px;font-size:11px}
 .row.between{justify-content:space-between;margin-top:0}
 .hint{font-size:11px;color:var(--t3)}
 .hint-p{margin:0 0 6px;font-size:13px}

@@ -6,6 +6,7 @@ Home Assistant installed.
 
 from .compare import compare
 from .history import HistoryStore, StateSnapshot
+from .multi import interactions
 from .references import extract_entities, extract_thresholds
 from .skips import apply_skips
 from .simulator import BLOCKED, EXECUTED, UNCERTAIN, BacktestResult, backtest, wanted_event_types
@@ -22,4 +23,5 @@ __all__ = [
     "compare",
     "extract_entities",
     "extract_thresholds",
+    "interactions",
 ]

@@ -23,3 +23,4 @@ PANEL_URL_PATH = "automation-backtest"
 PANEL_COMPONENT = "automation-backtest-panel"
 STATIC_URL = "/automation_backtest_static"
 PANEL_MAX_RUNS = 1500
+MULTI_MAX = 6  # automations in one "Together" backtest

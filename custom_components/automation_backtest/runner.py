@@ -102,10 +102,15 @@ def sun_table(hass: HomeAssistant, start: datetime, end: datetime, tz: tzinfo) -
     return table
 
 
+def prepare(hass: HomeAssistant, config: dict[str, Any]) -> dict[str, Any]:
+    """Resolve purpose-specific and device/area/label targets to entity lists."""
+    return resolve_action_targets(hass, resolve_purpose_targets(hass, config))
+
+
 async def run(
     hass: HomeAssistant, config: dict[str, Any], start: datetime, end: datetime, tz: tzinfo
 ) -> BacktestResult:
-    config = resolve_action_targets(hass, resolve_purpose_targets(hass, config))
+    config = prepare(hass, config)
     entity_ids = sorted(extract_entities(config, include_actions=True))
     store = HistoryStore()
     missing: list[str] = []

@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-29
+
+### Added
+- **Together tab: backtest several automations at once** ([#5](https://github.com/Thonno/ha-automation-backtest/issues/5), requested by @Aaroneisele55). Pick 2–6 saved automations: each one is replayed on the real history and all of them are shown on one timeline (one lane each, with the entities they watch and control), with a merged run list that can be filtered by automation.
+- **Interactions** between the chosen automations:
+  - *links* from the configuration: A controls an entity used in B's triggers or conditions, or turns B on/off;
+  - entities controlled by more than one of them;
+  - *chains* in the period: B started right after A's command on the entity of the trigger that fired (within 60 s plus the trigger's `for:`), or B was blocked by a condition on an entity last commanded by A;
+  - *overrides*: B commands a shared entity to a different state after A did, flagged when it happens within 5 minutes.
+  Clicking a time selects the run and zooms the chart on it.
+- Websocket command `automation_backtest/multi`.
+- Simulated action steps now include `effects` (entity → new state).
+
+
 ## [1.3.1] - 2026-11-24
 
 ### Fixed
@@ -89,7 +103,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Thonno/ha-automation-backtest/compare/v1.2.0...v1.2.1
