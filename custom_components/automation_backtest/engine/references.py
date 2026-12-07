@@ -5,18 +5,21 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_ENTITY_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
+# Home Assistant's own rule: no leading/trailing "_" and no "__" on either side of the dot.
+_ENTITY_RE = re.compile(r"^(?!.+__)(?!_)[\da-z_]+(?<!_)\.(?!_)[\da-z_]+(?<!_)$")
 _QUOTED_RE = re.compile(r"['\"]([a-z_][a-z0-9_]*\.[a-z0-9_]+)['\"]")
 _DOTTED_RE = re.compile(r"states\.([a-z_][a-z0-9_]*)\.([a-z0-9_]+)")
 
-_ENTITY_KEYS = {"entity_id", "above", "below", "at", "after", "before", "state", "zone", "_entities", "entity"}
+_ENTITY_KEYS = {"entity_id", "above", "below", "at", "after", "before", "state", "zone", "_entities", "entity", "for_each"}
+# Template functions that reach entities through the area/device registry.
+AREA_FUNCS = ("area_entities", "device_entities", "area_devices")
 _SKIP_KEYS = {"actions", "action", "sequence"}  # actions are never executed
 
 
 def _from_template(text: str, found: set[str]) -> None:
     if "{{" not in text and "{%" not in text:
         return
-    found.update(m for m in _QUOTED_RE.findall(text))
+    found.update(m for m in _QUOTED_RE.findall(text) if _ENTITY_RE.match(m))
     found.update(f"{d}.{o}" for d, o in _DOTTED_RE.findall(text))
 
 
@@ -85,3 +88,9 @@ def extract_thresholds(config: Any) -> list[dict[str, Any]]:
 
     walk(config)
     return out
+
+
+def uses_area_functions(config: Any) -> bool:
+    """True if a template reaches entities through areas/devices (their history must be loaded too)."""
+    text = str(config)
+    return any(f in text for f in AREA_FUNCS)

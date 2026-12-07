@@ -55,6 +55,7 @@ class HistoryStore:
     def __init__(self) -> None:
         self._states: dict[str, list[StateSnapshot]] = {}
         self._times: dict[str, list[datetime]] = {}
+        self.areas = None  # templates.AreaIndex, set by the runner
 
     def add(self, snapshot: StateSnapshot) -> None:
         when = snapshot.last_updated or snapshot.last_changed

@@ -7,6 +7,8 @@ Anything else raises UnsupportedFeature, so the run is reported as
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -90,12 +92,98 @@ def _as_timestamp_filter(value: Any, default: Any = _NO_DEFAULT) -> Any:
         return default
 
 
+@dataclass
+class AreaIndex:
+    """Snapshot of the area/device registries, for area_id(), area_entities() & co."""
+
+    entity_area: dict[str, str] = field(default_factory=dict)  # own area, else the device's
+    entity_device: dict[str, str] = field(default_factory=dict)
+    device_area: dict[str, str] = field(default_factory=dict)
+    names: dict[str, str] = field(default_factory=dict)  # area_id -> name
+
+    def area_id(self, lookup: Any) -> str | None:
+        if not isinstance(lookup, str) or not lookup:
+            return None
+        low = lookup.lower()
+        for aid, name in self.names.items():  # Home Assistant tries the name first
+            if name.lower() == low:
+                return aid
+        if lookup in self.entity_area:
+            return self.entity_area[lookup]
+        if lookup in self.device_area:
+            return self.device_area[lookup]
+        return None
+
+    def _area(self, lookup: Any) -> str | None:
+        if isinstance(lookup, str) and lookup in self.names:
+            return lookup
+        return self.area_id(lookup)
+
+    def area_name(self, lookup: Any) -> str | None:
+        aid = self._area(lookup)
+        return self.names.get(aid) if aid else None
+
+    def area_entities(self, lookup: Any) -> list[str]:
+        aid = self._area(lookup)
+        return sorted(e for e, a in self.entity_area.items() if aid and a == aid)
+
+    def area_devices(self, lookup: Any) -> list[str]:
+        aid = self._area(lookup)
+        return sorted(d for d, a in self.device_area.items() if aid and a == aid)
+
+    def device_id(self, entity_id: Any) -> str | None:
+        return self.entity_device.get(entity_id) if isinstance(entity_id, str) else None
+
+    def device_entities(self, device: Any) -> list[str]:
+        return sorted(e for e, d in self.entity_device.items() if d == device)
+
+    def neighbours(self, entity_ids: set[str]) -> set[str]:
+        """Every entity sharing an area or a device with one of these (history to load)."""
+        areas = {self.entity_area[e] for e in entity_ids if e in self.entity_area}
+        devices = {self.entity_device[e] for e in entity_ids if e in self.entity_device}
+        return {e for e, a in self.entity_area.items() if a in areas} | {
+            e for e, d in self.entity_device.items() if d in devices
+        }
+
+
+def _regex(fn):
+    def run(value: Any, find: str = "", ignorecase: bool = False) -> bool:
+        return bool(fn(find, str(value), re.IGNORECASE if ignorecase else 0))
+
+    return run
+
+
+def _regex_replace(value: Any = "", find: str = "", replace: str = "", ignorecase: bool = False) -> str:
+    return re.sub(find, replace, str(value), flags=re.IGNORECASE if ignorecase else 0)
+
+
+def _is_number(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 class TemplateRenderer:
     """Renders templates for one simulated instant."""
 
-    def __init__(self, tz=None) -> None:
+    def __init__(self, tz=None, areas: AreaIndex | None = None) -> None:
         self._tz = tz  # now()/today_at() are local time in Home Assistant
+        self._areas = areas or AreaIndex()
         self._env = ImmutableSandboxedEnvironment(undefined=StrictUndefined)
+        a = self._areas
+        registry = {
+            "area_id": a.area_id,
+            "area_name": a.area_name,
+            "area_entities": a.area_entities,
+            "area_devices": a.area_devices,
+            "device_id": a.device_id,
+            "device_entities": a.device_entities,
+        }
+        self._registry = registry
         self._env.filters.update(
             {
                 "float": _num(float),
@@ -103,6 +191,19 @@ class TemplateRenderer:
                 "bool": _bool,
                 "as_timestamp": _as_timestamp_filter,
                 "is_defined": lambda v: v,
+                "regex_match": _regex(re.match),
+                "regex_search": _regex(re.search),
+                "regex_replace": _regex_replace,
+                "is_number": _is_number,
+                **registry,
+            }
+        )
+        self._env.tests.update(
+            {
+                "match": _regex(re.match),
+                "search": _regex(re.search),
+                "is_number": _is_number,
+                "contains": lambda seq, value: value in seq,
             }
         )
         self._cache: dict[str, Any] = {}
@@ -172,7 +273,13 @@ class TemplateRenderer:
                 return if_none
             return if_true if cond else if_false
 
+        # Tests bound to this instant's states (select('is_state', 'on') & co.).
+        self._env.tests.update({"is_state": is_state, "is_state_attr": is_state_attr, "has_value": has_value})
+        self._env.filters.update({"is_state": is_state, "is_state_attr": is_state_attr, "has_value": has_value,
+                                  "state_attr": state_attr})
         context: dict[str, Any] = {
+            **self._registry,
+            "is_number": _is_number,
             "states": _StatesProxy(states),
             "state_attr": state_attr,
             "is_state": is_state,

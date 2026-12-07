@@ -12,6 +12,7 @@ instant, except for the controlled entities, which show their simulated state.
 
 from __future__ import annotations
 
+import ast
 import bisect
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -56,6 +57,17 @@ def _targets_of(step: dict[str, Any]) -> list[str]:
     return found
 
 
+def _template_targets(step: dict[str, Any]) -> list[str]:
+    """entity_id given as a template (e.g. '{{ repeat.item }}'): rendered when the step runs."""
+    found: list[str] = []
+    for source in (step, step.get("target") or {}, step.get("data") or {}):
+        if isinstance(source, dict):
+            for eid in as_list(source.get("entity_id")):
+                if isinstance(eid, str) and ("{{" in eid or "{%" in eid) and eid not in found:
+                    found.append(eid)
+    return found
+
+
 def _children(step: dict[str, Any]) -> list[list[Any]]:
     out: list[list[Any]] = []
     for key in ("sequence", "then", "else", "default"):
@@ -75,18 +87,25 @@ def controlled_entities(config: dict[str, Any]) -> list[str]:
     """Entities targeted by service calls / device actions, in order of appearance."""
     found: list[str] = []
 
-    def walk(steps: list[Any]) -> None:
+    def walk(steps: list[Any], items: list[str]) -> None:
         for step in steps:
             if not isinstance(step, dict):
                 continue
             if _service_name(step) or step.get("device_id"):
-                for eid in _targets_of(step):
+                targets = _targets_of(step)
+                if items and "repeat.item" in str(step.get("target") or step.get("entity_id") or step.get("data") or ""):
+                    targets = targets + items
+                for eid in targets:
                     if eid not in found:
                         found.append(eid)
+            rep = step.get("repeat")
+            inner = items
+            if isinstance(rep, dict) and isinstance(rep.get("for_each"), list):
+                inner = [i for i in rep["for_each"] if isinstance(i, str) and _ENTITY_RE.match(i)]
             for child in _children(step):
-                walk(child)
+                walk(child, inner)
 
-    walk(action_list(config))
+    walk(action_list(config), [])
     return found
 
 
@@ -120,6 +139,10 @@ class Step:
         if self.effects:
             out["effects"] = dict(self.effects)
         return out
+
+
+class _CondFail(Exception):
+    """A condition step was false: Home Assistant ends only the current (sub-)sequence."""
 
 
 class _Stop(Exception):
@@ -238,6 +261,7 @@ class _RunState:
     now: datetime
     variables: dict[str, Any]
     steps: list[Step] = field(default_factory=list)
+    depth: int = 0  # nested sequences: a false condition ends only the innermost one
 
 
 class ActionSimulator:
@@ -246,7 +270,7 @@ class ActionSimulator:
         self.actions = action_list(config)
         self.mode = str(config.get("mode") or "single")
         self.store, self.start, self.end, self.tz, self.sun = store, start, end, tz, sun
-        self.renderer = TemplateRenderer(tz)
+        self.renderer = TemplateRenderer(tz, getattr(store, "areas", None))
         self.targets = controlled_entities(config)
         self.timeline = timeline if timeline is not None else _Timeline(store, self.targets, start)
         self._busy_until: datetime | None = None
@@ -269,7 +293,7 @@ class ActionSimulator:
         rs = _RunState(run_id, when, dict(variables))
         try:
             self._sequence(self.actions, rs, "action")
-        except _Stop:
+        except (_Stop, _CondFail):
             pass
         end = rs.now
         if self.mode != "parallel":
@@ -313,6 +337,16 @@ class ActionSimulator:
             if rs.now > self.end:
                 return
             self._step(raw, rs, f"{path}/{idx}")
+
+    def _sub(self, steps: list[Any], rs: _RunState, path: str) -> None:
+        """A nested sequence (branch, repeat iteration…): a false condition ends only this one."""
+        rs.depth += 1
+        try:
+            self._sequence(steps, rs, path)
+        except _CondFail:
+            pass
+        finally:
+            rs.depth -= 1
 
     def _conditions(self, conds: Any, rs: _RunState, path: str) -> tuple[bool | None, str, str | None]:
         """Evaluate a condition list; also return the path of the top condition that failed."""
@@ -358,8 +392,11 @@ class ActionSimulator:
             if passed is True:
                 self._add(rs, path, "condition", alias or f"condition {raw['condition']}", DONE, "passed")
             else:
+                result = NOT_SIMULATED if passed is not False else SKIPPED if rs.depth else STOPPED
                 self._add(rs, path, "condition", alias or f"condition {raw['condition']}",
-                          STOPPED if passed is False else NOT_SIMULATED, why or "not passed", skip=failed)
+                          result, why or "not passed", skip=failed)
+                if passed is False:
+                    raise _CondFail
                 raise _Stop
         elif "if" in raw:
             passed, why, failed = self._conditions(raw["if"], rs, f"{path}/if")
@@ -369,7 +406,7 @@ class ActionSimulator:
             branch = "then" if passed else "else"
             self._add(rs, path, "if", alias or "if", DONE, f"→ {branch}" + ("" if passed else f" ({why})"),
                       skip=None if passed else failed)
-            self._sequence(as_list(raw.get(branch)), rs, f"{path}/{branch}")
+            self._sub(as_list(raw.get(branch)), rs, f"{path}/{branch}")
         elif "choose" in raw:
             for opt_idx, option in enumerate(as_list(raw["choose"])):
                 if not isinstance(option, dict):
@@ -380,15 +417,15 @@ class ActionSimulator:
                     raise _Stop
                 if passed:
                     self._add(rs, path, "choose", alias or "choose", DONE, f"→ option {opt_idx + 1}" + (f" ({option['alias']})" if option.get("alias") else ""))
-                    self._sequence(as_list(option.get("sequence")), rs, f"{path}/choose/{opt_idx}/sequence")
+                    self._sub(as_list(option.get("sequence")), rs, f"{path}/choose/{opt_idx}/sequence")
                     return
             if "default" in raw:
                 self._add(rs, path, "choose", alias or "choose", DONE, "→ default")
-                self._sequence(as_list(raw["default"]), rs, f"{path}/default")
+                self._sub(as_list(raw["default"]), rs, f"{path}/default")
             else:
                 self._add(rs, path, "choose", alias or "choose", DONE, "no option matched")
         elif "sequence" in raw:
-            self._sequence(as_list(raw["sequence"]), rs, f"{path}/sequence")
+            self._sub(as_list(raw["sequence"]), rs, f"{path}/sequence")
         elif "parallel" in raw:
             start, latest = rs.now, rs.now
             for b_idx, branch in enumerate(as_list(raw["parallel"])):
@@ -400,7 +437,7 @@ class ActionSimulator:
                     steps = [branch]
                 try:
                     self._sequence(steps, rs, b_path)
-                except _Stop:
+                except (_Stop, _CondFail):
                     pass
                 latest = max(latest, rs.now)
             rs.now = latest
@@ -438,7 +475,7 @@ class ActionSimulator:
             self._add(rs, path, "repeat", alias or f"repeat ×{count}", DONE)
             for i in range(min(count, MAX_REPEAT)):
                 rs.variables["repeat"] = {"index": i + 1, "first": i == 0, "last": i == count - 1}
-                self._sequence(seq, rs, f"{path}/repeat/sequence")
+                self._sub(seq, rs, f"{path}/repeat/sequence")
         elif "for_each" in rep:
             items = self._render(rep["for_each"], rs)
             items = items if isinstance(items, list) else None
@@ -448,7 +485,8 @@ class ActionSimulator:
             self._add(rs, path, "repeat", alias or f"repeat ×{len(items)}", DONE)
             for i, item in enumerate(items[:MAX_REPEAT]):
                 rs.variables["repeat"] = {"index": i + 1, "first": i == 0, "last": i == len(items) - 1, "item": item}
-                self._sequence(seq, rs, f"{path}/repeat/sequence")
+                self._add(rs, f"{path}/repeat/item/{i}", "iteration", _item_label(item), DONE)
+                self._sub(seq, rs, f"{path}/repeat/sequence")
         else:
             key = "while" if "while" in rep else "until"
             self._add(rs, path, "repeat", alias or f"repeat {key}", DONE)
@@ -461,7 +499,7 @@ class ActionSimulator:
                         raise _Stop
                     if not passed:
                         return
-                self._sequence(seq, rs, f"{path}/repeat/sequence")
+                self._sub(seq, rs, f"{path}/repeat/sequence")
                 if key == "until":
                     passed, why, failed = self._conditions(rep["until"], rs, f"{path}/repeat/until")
                     if passed is None:
@@ -473,11 +511,22 @@ class ActionSimulator:
 
     def _service(self, raw: dict, service: str, rs: _RunState, path: str, alias: str | None) -> None:
         domain, _, name = service.partition(".")
-        targets = _targets_of(raw)
+        targets = _targets_of(raw) + _template_targets(raw)
         label = alias or service
         try:
             data = self._render({**(raw.get("data_template") or {}), **(raw.get("data") or {})}, rs)
-            targets = [t for t in as_list(self._render(targets, rs)) if isinstance(t, str)]
+            rendered: list[str] = []
+            for t in as_list(self._render(targets, rs)):
+                if isinstance(t, str) and t.strip().startswith("["):
+                    try:
+                        t = ast.literal_eval(t.strip())
+                    except (ValueError, SyntaxError):
+                        pass
+                for one in (t if isinstance(t, list) else str(t).split(",")):
+                    one = str(one).strip()
+                    if _ENTITY_RE.match(one) and one not in rendered:
+                        rendered.append(one)
+            targets = rendered
         except UnsupportedFeature as err:
             self._add(rs, path, "service", label, NOT_SIMULATED, str(err), entities=targets)
             return
@@ -489,12 +538,15 @@ class ActionSimulator:
             msg = data.get("message") if isinstance(data, dict) else None
             self._add(rs, path, "service", label, DONE, f"\"{str(msg)[:120]}\"" if msg else "no entity state to change")
             return
-        changed, failed, effects = [], [], {}
+        changed, failed, effects, gone = [], [], {}, []
         for eid in targets:
             if eid not in self.timeline:
                 failed.append(eid)
                 continue
             current = self.timeline.at(eid, rs.now)
+            if current.state == "unavailable":  # Home Assistant skips unavailable entities
+                gone.append(eid)
+                continue
             effect = service_effect(domain, name, data if isinstance(data, dict) else {}, current)
             if effect is None:
                 failed.append(eid)
@@ -504,10 +556,14 @@ class ActionSimulator:
             effects[eid] = state
             info = _attr_summary(self.timeline.at(eid, rs.now))
             changed.append(f"{eid} → {state}" + (f" ({info})" if info else ""))
-        if failed and not changed:
-            self._add(rs, path, "service", label, NOT_SIMULATED, "effect not simulated", entities=targets)
+        skipped = f"unavailable, Home Assistant skips it: {', '.join(gone)}" if gone else ""
+        if gone and not changed and not failed:
+            self._add(rs, path, "service", label, SKIPPED, skipped, entities=targets)
+        elif failed and not changed:
+            self._add(rs, path, "service", label, NOT_SIMULATED,
+                      "effect not simulated" + (f"; {skipped}" if skipped else ""), entities=targets)
         else:
-            detail = ", ".join(changed) + (f"; not simulated: {', '.join(failed)}" if failed else "")
+            detail = ", ".join(changed) + (f"; not simulated: {', '.join(failed)}" if failed else "") + (f"; {skipped}" if skipped else "")
             self._add(rs, path, "service", label, DONE, detail, entities=targets, effects=effects)
 
     def _device(self, raw: dict, rs: _RunState, path: str, alias: str | None) -> None:
@@ -525,6 +581,12 @@ class ActionSimulator:
 def _service_name(step: dict[str, Any]) -> str | None:
     name = step.get("action", step.get("service"))
     return name if isinstance(name, str) and "." in name else None
+
+
+def _item_label(item: Any) -> str:
+    if isinstance(item, dict):
+        return ", ".join(f"{k}: {v}" for k, v in item.items())[:80]
+    return str(item)[:80]
 
 
 def _short(raw: dict[str, Any]) -> str:

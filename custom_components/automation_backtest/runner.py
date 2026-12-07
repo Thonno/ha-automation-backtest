@@ -15,6 +15,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import ATTR_AUTOMATION, ATTR_CONFIG, ATTR_DAYS, ATTR_END, ATTR_START, MAX_DAYS
 from .engine import BacktestResult, HistoryStore, StateSnapshot, backtest, extract_entities, wanted_event_types
+from .engine.references import uses_area_functions
+from .engine.templates import AreaIndex
 from .engine.simulator import GroupResult, backtest_group
 from .engine.purpose import entity_filter, is_purpose
 from .restarts import async_get_downtime, async_get_effects, async_get_events
@@ -108,6 +110,20 @@ def prepare(hass: HomeAssistant, config: dict[str, Any]) -> dict[str, Any]:
     return resolve_action_targets(hass, resolve_purpose_targets(hass, config))
 
 
+def area_index(hass: HomeAssistant) -> AreaIndex:
+    """Area/device registries as plain dicts, for area_id(), area_entities() & co. in templates."""
+    ent_reg, dev_reg, area_reg = er.async_get(hass), dr.async_get(hass), ar.async_get(hass)
+    index = AreaIndex(names={a.id: a.name for a in area_reg.async_list_areas()})
+    index.device_area = {d.id: d.area_id for d in dev_reg.devices.values() if d.area_id}
+    for entry in ent_reg.entities.values():
+        if entry.device_id:
+            index.entity_device[entry.entity_id] = entry.device_id
+        area = entry.area_id or index.device_area.get(entry.device_id or "")
+        if area:
+            index.entity_area[entry.entity_id] = area
+    return index
+
+
 async def _load(
     hass: HomeAssistant,
     configs: list[dict[str, Any]],
@@ -117,8 +133,13 @@ async def _load(
     drop: set[tuple[str, float]] | None = None,
 ) -> tuple[HistoryStore, list[str]]:
     """History of every entity the configs use; pinned entities fixed; `drop` = (entity, ts) to leave out."""
-    entity_ids = sorted(set().union(*(extract_entities(c, include_actions=True) for c in configs)) | set(overrides or {}))
+    wanted = set().union(*(extract_entities(c, include_actions=True) for c in configs)) | set(overrides or {})
+    areas = area_index(hass)
+    if any(uses_area_functions(c) for c in configs):
+        wanted |= areas.neighbours(wanted)  # e.g. the windows in the room of each TRV
+    entity_ids = sorted(wanted)
     store = HistoryStore()
+    store.areas = areas
     missing: list[str] = []
     if entity_ids:
         recorded = await get_instance(hass).async_add_executor_job(

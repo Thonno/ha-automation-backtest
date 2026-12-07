@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import heapq
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, tzinfo
@@ -209,7 +210,7 @@ def _replay(configs, history, start, end, tz, downtime, sun, events, shared: boo
     windows = sorted(
         (a, b) for a, b in (downtime or []) if b > start and a <= end and b > a
     )
-    renderer = TemplateRenderer(tz)
+    renderer = TemplateRenderer(tz, getattr(history, "areas", None))
     states = SimulatedStates(history, start)
     ctx = EvalContext(states=states, now=start, tz=tz, renderer=renderer, sun=sun)
     group = GroupResult(results=[])
@@ -313,7 +314,7 @@ def _replay(configs, history, start, end, tz, downtime, sun, events, shared: boo
             if timer.time <= end:
                 push(timer.time, _PRIO_TIMER, ("timer", unit, trig, timer.key, timer.token))
         for firing in output.firings:
-            run = _evaluate_run(trig, firing, unit.conditions, ctx)
+            run = _evaluate_run(trig, firing, unit.conditions, ctx, unit.config)
             unit.result.runs.append(run)
             if shared:
                 act(unit, run, chain)
@@ -450,8 +451,46 @@ def wanted_event_types(config: dict[str, Any]) -> set[str]:
     return wanted
 
 
-def _evaluate_run(trig: BaseTrigger, firing: Firing, conditions: list, ctx: EvalContext) -> Run:
-    ctx.variables = firing.variables
+def _native(text: str) -> Any:
+    """Like Home Assistant's native types: '20.0' -> 20.0, "['a']" -> ['a'], 'on' stays 'on'."""
+    try:
+        value = ast.literal_eval(text.strip())
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        return text
+    return text if isinstance(value, str) else value
+
+
+def _render_value(value: Any, ctx: EvalContext, variables: dict[str, Any]) -> Any:
+    if isinstance(value, str) and ("{{" in value or "{%" in value):
+        return _native(ctx.renderer.render(value, ctx.states, ctx.now, variables))
+    if isinstance(value, dict):
+        return {k: _render_value(v, ctx, variables) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_render_value(v, ctx, variables) for v in value]
+    return value
+
+
+def _automation_variables(config: dict[str, Any] | None, firing: Firing, ctx: EvalContext) -> dict[str, Any]:
+    """trigger_variables + variables of the automation, rendered in order after the trigger.
+
+    One that cannot be rendered stays undefined: a template using it is then 'not simulated'."""
+    variables = dict(firing.variables)
+    for key in ("trigger_variables", "variables"):
+        block = (config or {}).get(key)
+        if not isinstance(block, dict):
+            continue
+        for name, value in block.items():
+            try:
+                variables[name] = _render_value(value, ctx, variables)
+            except UnsupportedFeature:
+                variables.pop(name, None)
+    return variables
+
+
+def _evaluate_run(trig: BaseTrigger, firing: Firing, conditions: list, ctx: EvalContext,
+                  config: dict[str, Any] | None = None) -> Run:
+    variables = _automation_variables(config, firing, ctx)
+    ctx.variables = variables
     try:
         passed, traces = evaluate_conditions(conditions, ctx)
     finally:
@@ -465,5 +504,5 @@ def _evaluate_run(trig: BaseTrigger, firing: Firing, conditions: list, ctx: Eval
         description=firing.description,
         status=status,
         conditions=traces,
-        variables=dict(firing.variables),
+        variables=variables,
     )

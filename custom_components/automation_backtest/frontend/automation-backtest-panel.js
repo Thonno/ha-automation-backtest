@@ -15,6 +15,8 @@ const STR = {
     compareNeedsSaved: "Compare needs a saved automation to use as version A.",
     automation: "Automation",
     search: "Search…",
+    allCategories: "All categories",
+    noCategory: "Uncategorized",
     period: "Period",
     custom: "Custom",
     from: "From",
@@ -162,6 +164,8 @@ const STR = {
     compareNeedsSaved: "Il confronto richiede un'automazione salvata da usare come versione A.",
     automation: "Automazione",
     search: "Cerca…",
+    allCategories: "Tutte le categorie",
+    noCategory: "Senza categoria",
     period: "Periodo",
     custom: "Personalizzato",
     from: "Dal",
@@ -303,6 +307,7 @@ const STR = {
 };
 
 const NEW = "__new__";
+const NOCAT = "__none__";
 const DRAFT_KEY = "automation_backtest_draft";
 const HANDOFF_KEY = "automation_backtest_to_editor";
 const TEMPLATE = `triggers:
@@ -389,6 +394,7 @@ class AutomationBacktestPanel extends HTMLElement {
       tab: "run",
       automation: "",
       filter: "",
+      category: "",
       days: 3,
       custom: false,
       start: "",
@@ -437,7 +443,10 @@ class AutomationBacktestPanel extends HTMLElement {
       this._vis.ac.hass = hass;
     }
     if (this._code && this._code.tagName !== "TEXTAREA") this._code.hass = hass;
-    if (first) this._init();
+    if (first) {
+      this._init();
+      this._loadCategories();
+    }
   }
 
   // Window listeners only while this instance is on screen: HA may create a new
@@ -513,8 +522,47 @@ class AutomationBacktestPanel extends HTMLElement {
   _automations() {
     return Object.values(this._hass.states)
       .filter((s) => s.entity_id.startsWith("automation."))
-      .map((s) => ({ id: s.entity_id, name: s.attributes.friendly_name || s.entity_id, cfgId: s.attributes.id, state: s.state }))
+      .map((s) => ({ id: s.entity_id, name: s.attributes.friendly_name || s.entity_id, cfgId: s.attributes.id, state: s.state,
+        cat: this._autoCat?.[s.entity_id] || "" }))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // Automation categories (HA category registry, scope "automation").
+  async _loadCategories() {
+    try {
+      const cats = await this._ws({ type: "config/category_registry/list", scope: "automation" });
+      if (!cats?.length) return;
+      const ids = Object.keys(this._hass.states).filter((e) => e.startsWith("automation."));
+      const entries = await this._ws({ type: "config/entity_registry/get_entries", entity_ids: ids });
+      this._autoCat = Object.fromEntries(
+        Object.entries(entries || {}).map(([id, en]) => [id, en?.categories?.automation || ""])
+      );
+      this._cats = cats.map((c) => ({ id: c.category_id, name: c.name })).sort((a, b) => a.name.localeCompare(b.name));
+      this._renderControls();
+      if (this._s.tab === "multi") this._renderBody();
+    } catch (_err) {
+      // not an admin or an old Home Assistant: no category filter
+    }
+  }
+
+  _matches(a) {
+    const s = this._s;
+    const q = s.filter.toLowerCase();
+    if (q && !a.name.toLowerCase().includes(q) && !a.id.includes(q)) return false;
+    if (s.category && this._cats?.length) return s.category === NOCAT ? !a.cat : a.cat === s.category;
+    return true;
+  }
+
+  _catSelect() {
+    const t = this._t;
+    const cats = this._cats || [];
+    if (!cats.length) return "";
+    const c = this._s.category;
+    return `<select class="cat" aria-label="${esc(t.allCategories)}">
+      <option value="">${esc(t.allCategories)}</option>
+      ${cats.map((x) => `<option value="${esc(x.id)}"${c === x.id ? " selected" : ""}>${esc(x.name)}</option>`).join("")}
+      <option value="${NOCAT}"${c === NOCAT ? " selected" : ""}>${esc(t.noCategory)}</option>
+    </select>`;
   }
 
   async _ws(msg) {
@@ -601,8 +649,7 @@ class AutomationBacktestPanel extends HTMLElement {
     const t = this._t;
     const s = this._s;
     const autos = this._automations();
-    const q = s.filter.toLowerCase();
-    const shown = autos.filter((a) => !q || a.name.toLowerCase().includes(q) || a.id.includes(q) || a.id === s.automation);
+    const shown = autos.filter((a) => a.id === s.automation || this._matches(a));
     const current = autos.find((a) => a.id === s.automation);
     const openLink = current?.cfgId
       ? `<a class="link" href="/config/automation/edit/${encodeURIComponent(current.cfgId)}" target="_top">${esc(t.openAutomation)} ↗</a>`
@@ -612,6 +659,7 @@ class AutomationBacktestPanel extends HTMLElement {
         <label>${esc(t.automation)}</label>
         <div class="pick">
           <input class="filter" type="search" placeholder="${esc(t.search)}" value="${esc(s.filter)}">
+          ${this._catSelect()}
           <select class="auto">
             <option value="">—</option>
             <option value="${NEW}"${s.automation === NEW ? " selected" : ""}>${esc(t.newDraft)}</option>
@@ -862,6 +910,9 @@ ${this._chartBar()}
         const depth = Math.max(0, st.path.split("/").filter((p) => /^\d+$/.test(p)).length - 1);
         const dt = Math.round((Date.parse(st.time) - t0) / 1000);
         const off = dt > 0 ? `+${dt >= 3600 ? `${Math.floor(dt / 3600)}h${String(Math.floor((dt % 3600) / 60)).padStart(2, "0")}` : dt >= 60 ? `${Math.floor(dt / 60)}m${dt % 60 ? String(dt % 60).padStart(2, "0") + "s" : ""}` : `${dt}s`}` : "";
+        if (st.kind === "iteration") {
+          return `<li class="iter" style="margin-left:${depth * 14}px"><span class="dot">↻</span><span><b>${esc(st.label)}</b></span></li>`;
+        }
         return `<li style="margin-left:${depth * 14}px" title="${esc(t.stepResult[st.result] || st.result)}">
           <span class="dot ${cls[st.result] || "uncertain"}">${STEP_ICON[st.result] || "?"}</span>
           <span><code>${esc(st.label)}</code>${off ? ` <span class="off">${esc(off)}</span>` : ""} <span class="muted">${esc(st.detail)}</span></span>
@@ -1005,12 +1056,11 @@ ${this._chartBar()}
     const t = this._t;
     const s = this._s;
     const autos = this._automations();
-    const q = s.filter.toLowerCase();
     const byId = Object.fromEntries(autos.map((a) => [a.id, a]));
     const chosen = s.multi
       .map((id) => `<span class="mchip">${esc(byId[id]?.name || id)}<button class="flat" data-mremove="${esc(id)}" aria-label="${esc(t.remove)}" title="${esc(t.remove)}">✕</button></span>`)
       .join("");
-    const free = autos.filter((a) => !s.multi.includes(a.id) && (!q || a.name.toLowerCase().includes(q) || a.id.includes(q)));
+    const free = autos.filter((a) => !s.multi.includes(a.id) && this._matches(a));
     const add = s.multi.length < MULTI_MAX
       ? `<select class="madd"><option value="">${esc(t.multiAdd)}</option>${free
           .map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.state === "off" ? " (off)" : ""}</option>`)
@@ -1698,6 +1748,12 @@ ${this._chartBar()}
   _onChange(e) {
     const s = this._s;
     const el = e.target;
+    if (el.classList.contains("cat")) {
+      s.category = el.value;
+      this._renderControls();
+      if (s.tab === "multi") this._renderBody();
+      return;
+    }
     if (el.classList.contains("auto")) {
       s.automation = el.value;
       s.skips = [];
@@ -2280,8 +2336,9 @@ main{padding:10px 16px 40px;max-width:1400px;width:100%;margin:0 auto}
 .field>label{font-size:11px;color:var(--t2);text-transform:uppercase;letter-spacing:.14em;font-weight:700}
 .pick{display:flex;gap:8px}
 .pick .filter{flex:0 0 150px}
+.pick select.cat{flex:0 0 170px}
 .pick select{flex:1;min-width:0;width:100%}
-.narrow .pick{flex-direction:column} .narrow .pick .filter{flex:none}
+.narrow .pick{flex-direction:column} .narrow .pick .filter,.narrow .pick select.cat{flex:none}
 input,select,textarea{font:inherit;font-size:14px;color:var(--fg);background:rgba(var(--fgr),.05);border:1px solid rgba(var(--fgr),.08);border-radius:14px;padding:10px 13px;outline:none}
 input:focus,select:focus,textarea:focus{border-color:rgba(246,162,58,.6)}
 input::placeholder{color:rgba(var(--fgr),.35)}
@@ -2404,6 +2461,7 @@ td.desc{word-break:break-word}
 .trace{list-style:none;padding:0;margin:0}
 .trace li{display:flex;gap:8px;align-items:flex-start;padding:6px;border-radius:12px;font-size:13px}
 .trace li .dot{flex:0 0 24px}
+.trace li.iter{padding:2px 6px;color:var(--secondary-text-color)}
 .trace li .off{font-size:11px;font-weight:700;color:var(--acct);margin-left:2px}
 .seg{display:inline-flex;border:var(--bd);border-radius:12px;overflow:hidden}
 .seg button{border:0;background:var(--tile);color:var(--fg);font:inherit;font-size:12px;font-weight:600;padding:7px 10px;cursor:pointer}

@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-07
+
+### Added
+- **Filter by category**: the automation picker (and the list of the Together tab) can be filtered by your automation categories, or show only the uncategorized ones.
+- **One row per item in `repeat: for_each`**: every item of the loop gets its own header in the simulated actions, so you can see what each one would have done (e.g. *TRV living room → 20°*, *TRV kitchen: window open, skipped*).
+- **Area and device templates**: `area_id`, `area_name`, `area_entities`, `area_devices`, `device_id`, `device_entities` (from your registries), `regex_match/search/replace` and the tests `match`, `search`, `is_state`, `is_state_attr`, `has_value`, `is_number`, `contains` (e.g. `select('is_state', 'on')`). The history of the entities in the same areas is loaded when a template uses them.
+- The automation's own `variables` (and `trigger_variables`) are rendered after the trigger, so conditions and actions can use them.
+
+### Fixed
+- A condition that is false inside `repeat`, `choose`, `if`, `sequence` or `parallel` now ends only that block (the next loop item still runs), as in Home Assistant, instead of the whole run. Inside a block it is shown as *Skipped*.
+- A service call whose target comes from a template (e.g. `entity_id: "{{ repeat.item }}"`) is now simulated, and the `for_each` entities get their lanes.
+- An unavailable target is shown as skipped (Home Assistant ignores it) instead of getting a simulated state.
+- Fragments like `'climate.trv_'` in a template were taken for entities and gave a false *No recorded history* warning.
+
 ## [2.0.2] - 2026-11-29
 
 ### Fixed
@@ -145,7 +159,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Restarts modelled: no runs while Home Assistant was down, pending `for:` timers dropped.
 - Actions `automation_backtest.run` and `automation_backtest.compare`.
 
-[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/Thonno/ha-automation-backtest/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.2...v2.1.0
 [2.0.2]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/Thonno/ha-automation-backtest/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Thonno/ha-automation-backtest/compare/v1.4.2...v2.0.0
